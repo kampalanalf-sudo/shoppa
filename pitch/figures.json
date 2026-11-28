@@ -1,0 +1,131 @@
+{
+  "generatedAt": "2026-11-28T19:10:02.323Z",
+  "inputs": {
+    "rtp": {
+      "arcade": 0.99,
+      "slots": 0.9625,
+      "sports": 0.96
+    },
+    "mix": {
+      "arcade": 0.6,
+      "slots": 0.3,
+      "sports": 0.1
+    },
+    "minStake": 100,
+    "maxStake": 100000,
+    "ggrTax": 0.3,
+    "playerWht": 0.15,
+    "licence": {
+      "application": 25000000,
+      "annual": 25000000,
+      "minCapital": 250000000
+    },
+    "pay": {
+      "collectPct": 0.025,
+      "payoutFee": 1500,
+      "topupsPerDeposit": 1.6
+    }
+  },
+  "blendedRtp": 0.9787,
+  "hold": 0.0213,
+  "holdAfterTax": 0.0149,
+  "perMillion": {
+    "turnover": 1000000,
+    "houseWin": 21250,
+    "ggrTax": 6375,
+    "netGameRevenue": 14875,
+    "recycle": 3,
+    "collectFees": 8333,
+    "payoutFees": 7200,
+    "paymentCost": 15533,
+    "contribution": -658,
+    "contributionPct": -0.0007
+  },
+  "scenarios": {
+    "launch": {
+      "dau": 60,
+      "avgDeposit": 10000,
+      "depositsPerMonth": 2,
+      "cap": null,
+      "months": 6,
+      "deposited": 7200000,
+      "turnover": 21600000,
+      "ggr": 1361351,
+      "margin": 0.063,
+      "netAfterTax": 952946,
+      "worstDay": -72247,
+      "worst7": -111006,
+      "worst30": -61920,
+      "maxDrawdown": 125428,
+      "biggestRoundPayout": 94187,
+      "avgDailyTurnover": 120000
+    },
+    "growth": {
+      "dau": 300,
+      "avgDeposit": 20000,
+      "depositsPerMonth": 2.5,
+      "cap": null,
+      "months": 6,
+      "deposited": 90000000,
+      "turnover": 270000000,
+      "ggr": 12640005,
+      "margin": 0.0468,
+      "netAfterTax": 8848004,
+      "worstDay": -383368,
+      "worst7": -492884,
+      "worst30": -522131,
+      "maxDrawdown": 742434,
+      "biggestRoundPayout": 342539,
+      "avgDailyTurnover": 1500000
+    },
+    "growthCapped": {
+      "dau": 300,
+      "avgDeposit": 20000,
+      "depositsPerMonth": 2.5,
+      "cap": 50,
+      "months": 6,
+      "deposited": 90000000,
+      "turnover": 270000000,
+      "ggr": 13536163,
+      "margin": 0.0501,
+      "netAfterTax": 9475314,
+      "worstDay": -252911,
+      "worst7": -468995,
+      "worst30": 0,
+      "maxDrawdown": 587788,
+      "biggestRoundPayout": 107256,
+      "avgDailyTurnover": 1500000
+    },
+    "scale": {
+      "dau": 1200,
+      "avgDeposit": 25000,
+      "depositsPerMonth": 3,
+      "cap": null,
+      "months": 6,
+      "deposited": 540000000,
+      "turnover": 1620000000,
+      "ggr": 76658516,
+      "margin": 0.0473,
+      "netAfterTax": 53660961,
+      "worstDay": -875766,
+      "worst7": -768224,
+      "worst30": -580018,
+      "maxDrawdown": 1063175,
+      "biggestRoundPayout": 880824,
+      "avgDailyTurnover": 9000000
+    }
+  },
+  "capital": {
+    "regulatory": 300000000,
+    "oneDayWorstCasePayouts": 383368,
+    "singleRoundExposure": 45000000,
+    "payoutFloat": 10000000,
+    "workingCapital": 40000000
+  },
+  "biggestSingleRoundToday": 45000000,
+  "raise": {
+    "lean": 350000000,
+    "recommended": 380000000
+  },
+  "recycle": 3
+}
