@@ -51,7 +51,20 @@ const SERVICE_KEY = readEnv('SUPABASE_SERVICE_ROLE_KEY')
 type User = { id: string }
 
 /** The caller's own `Authorization` header, for RPCs that read `auth.uid()`. */
-const authOf = (req: Request) => req.headers.get('Authorization') || ''
+/**
+ * The caller's Authorization header, made safe to put in a Bearer header.
+ *
+ * The header arrives as `Bearer eyJ…`. The first attempt at this fix passed that
+ * whole string into `Authorization: Bearer ${as}`, which produced
+ * `Bearer Bearer eyJ…` on every start call. The gateway cannot parse that — the
+ * project signs with ES256 keys, and the garbled value is not a token at all — so
+ * it rejected the request BEFORE the function ran, with its own message rather
+ * than ours. That is the "JWT cryptographic token failed" the players saw.
+ *
+ * So strip the prefix here, once, and never build a double-Bearer again.
+ */
+const authOf = (req: Request) =>
+  (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim()
 
 async function requireUser(req: Request): Promise<User | null> {
   const auth = req.headers.get('Authorization') || ''
@@ -73,9 +86,10 @@ async function svc<T>(
     headers: {
       // `apikey` is always the service key so PostgREST is reached at all. The
       // Authorization header decides WHO the call is: `init.as` carries the
-      // player's own JWT when a function reads `auth.uid()`.
+      // player's own JWT when a function reads `auth.uid()`, and it is a BARE
+      // token — the "Bearer " prefix is added here and nowhere else.
       apikey: SERVICE_KEY,
-      Authorization: `Bearer ${init?.as || SERVICE_KEY}`,
+      Authorization: `Bearer ${(init?.as || SERVICE_KEY).replace(/^Bearer\s+/i, '')}`,
       'Content-Type': 'application/json',
     },
     body: init?.body === undefined ? undefined : JSON.stringify(init.body),

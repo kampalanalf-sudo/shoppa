@@ -124,7 +124,9 @@ Deno.serve(async (req) => {
     method: 'POST',
     headers: {
       apikey: SERVICE_KEY,
-      Authorization: req.headers.get('Authorization') || `Bearer ${SERVICE_KEY}`,
+      // A bare token, never a header value: "Bearer Bearer eyJ…" is rejected by
+      // the gateway before this function's own check can explain anything.
+      Authorization: `Bearer ${(req.headers.get('Authorization') || SERVICE_KEY).replace(/^Bearer\s+/i, '').trim()}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
