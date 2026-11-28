@@ -109,6 +109,12 @@ ok('only the first entry of x-forwarded-for is used', /split\(','\)\[0\]/.test(F
 ok('the function identifies the caller before reading the body',
   /const user = await requireUser\(req\)\s*\n\s*if \(!user\) return json\(\{ error: 'not authenticated' \}, 401\)/.test(FN))
 
+// The gateway parses this header before our code runs, so a doubled "Bearer"
+// surfaces as a platform error that says nothing about the cause.
+ok('the session recorder sends a bare token, not a header value',
+  (FN.match(/Bearer \$\{\(req\.headers\.get\('Authorization'\)[\s\S]{0,40}?replace\(\/\^Bearer\\s\+\/i, ''\)/g) || []).length === 1 &&
+  !/Authorization: req\.headers\.get\('Authorization'\)/.test(FN))
+
 ok('an out-of-range coordinate is rejected rather than drawn on a map',
   /lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180/.test(FN))
 

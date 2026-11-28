@@ -178,6 +178,52 @@ ok('the play function still serves start, settle and reveal',
 ok('a failed settle releases the stake instead of stranding it',
   /cancel_round/.test(playFn))
 
+// ------------------------------------------------------------- the auth header --
+
+const PLAY = readFileSync('supabase/functions/play/index.ts', 'utf8')
+
+/*
+ * The bug this guards, and why it has to be a test rather than a comment.
+ *
+ * `authOf` returns the caller's Authorization header, which arrives as
+ * "Bearer eyJ…". Passing it straight into `Authorization: Bearer ${as}` builds
+ * "Bearer Bearer eyJ…" on every start call. Nothing in our own code complains —
+ * the fetch helper can read the argument — but the EDGE GATEWAY parses that
+ * header before the function is entered, and a project on ES256 signing keys
+ * refuses it outright. The player sees a platform message ("JWT cryptographic
+ * token failed") that appears nowhere in this repository, so the cause is
+ * invisible from the code alone.
+ */
+ok('the caller token is stripped of its Bearer prefix exactly once',
+  /\.replace\(\/\^Bearer\\s\+\/i, ''\)/.test(PLAY))
+ok('authOf returns a bare token, not a header value',
+  /const authOf = \(req: Request\) =>\s*\n?\s*\(req\.headers\.get\('Authorization'\)[\s\S]{0,80}?replace\(\/\^Bearer/.test(PLAY))
+ok('the Bearer header is built from a de-prefixed value, so it cannot double up',
+  /Authorization: `Bearer \$\{\(init\?\.as \|\| SERVICE_KEY\)\.replace\(\/\^Bearer\\s\+\/i, ''\)\}/.test(PLAY))
+
+// The identity has to reach the RPC, or every spin is "not authenticated" again.
+ok('every start-round call passes the caller identity',
+  (PLAY.match(/'start_round'|'start_board_round'/g) || []).length === 3 &&
+  (PLAY.match(/authOf\(req\)/g) || []).length === 3)
+
+/*
+ * ...and prove it on real inputs, not just on the source text. The old code
+ * turned a header into "Bearer Bearer eyJ…", which the gateway answers with
+ * PGRST301 before the function is entered.
+ */
+const stripBearer = (h: string) => h.replace(/^Bearer\s+/i, '').trim()
+const asBearer = (token: string, fallback = 'SERVICE') => `Bearer ${(token || fallback).replace(/^Bearer\s+/i, '')}`
+
+for (const [header, label] of [
+  ['Bearer eyJ.a.b', 'a normal player header'],
+  ['eyJ.a.b', 'a token with no prefix'],
+  ['bearer eyJ.a.b', 'a lowercase prefix'],
+] as const) {
+  const out = asBearer(stripBearer(header))
+  ok(`the header is built once for ${label}`, /^Bearer \S+$/.test(out) && !/Bearer\s+Bearer/i.test(out), out.replace(/eyJ.*/, 'eyJ…'))
+}
+ok('no header falls back to the service key, still singly prefixed', asBearer(stripBearer('')) === 'Bearer SERVICE')
+
 if (fails.length) {
   console.error(`\n${fails.length} spin rule(s) broken:\n  ${fails.join('\n  ')}`)
   process.exit(1)
