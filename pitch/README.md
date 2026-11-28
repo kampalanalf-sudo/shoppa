@@ -28,7 +28,7 @@ pip install --break-system-packages matplotlib reportlab pillow
 
 | File | What it is |
 |---|---|
-| `FloatBet-Brochure.pdf` | The PLAYER brochure. Three pages, A4, print- or WhatsApp-ready. |
+| `FloatBet-Brochure.pdf` | The PLAYER brochure. Four pages, A4, print- or WhatsApp-ready. The float leads it. |
 | `brochure.py` | Builds it, from the app's own artwork in `public/art` |
 | `FloatBet-Investor-Deck.pdf` | The investment deck. Ten pages, send as-is. |
 | `ONE-PAGER.md` | The same argument in one page, for an email or a WhatsApp |
@@ -65,6 +65,58 @@ burying it in a footer. A brochure allowed to round the odds up would make every
 other document here worthless — and it is the first thing a regulator would read.
 
 The brochure's rule: it may be loud, but it may not be wrong.
+
+### How the brochure handles the float
+
+The float is the one thing a player cannot get from the site next door, so it
+opens the brochure ("BROKE? PLAY ANYWAY.") and takes the whole of page 2.
+
+Two claims are handled carefully, because both are the sort of claim that turns a
+good product into a regulatory problem:
+
+**"The only casino that lends players money."** Not printed as a bare
+superlative. We have not surveyed every casino in the world and are not going to
+say we have. Page 2 instead carries a four-row table comparing a float against a
+deposit bonus, a free bet and a bookmaker advance on three testable columns —
+whose money it is, whether you can withdraw it, and what it is repaid from — and
+then states the honest version of the claim: *we could not find another operator
+that hands a player real, non-withdrawable credit with no deposit first, and if
+you know of one we would like to hear about it.* If evidence of a genuine
+equivalent turns up, add a row; do not strengthen the sentence.
+
+**"Only 18+."** Wrong, and was in the brochure three times. The Lotteries and
+Gaming Act (No. 7 of 2016) sets **25** for casino games, sports betting and
+bingo in Uganda — 18 applies only to the National Lottery — and the NLGRB's 2025
+Responsible Gaming Directives require ID verification at registration. Every
+reference in the brochure, including the footer, now says 25, and the closing
+legal block says the ID check out loud. **Do not put 18+ back in.** The same
+error was in `src/components/Chrome.tsx` (footer and "Audited RNG" chip) and in
+`float_offer()`'s `age_confirmed` gate, which is an 18-level checkbox rather than
+a verified 25; those are outstanding, see below.
+
+### Outstanding, before this brochure is true
+
+The brochure is now consistent with the float's terms but ahead of the product in
+two places. Both need code, not copy:
+
+1. **Age.** `profiles.age_confirmed` is a self-declared checkbox and
+   `float_offer()` / `request_cashout()` test it as "18 or older". There is no
+   `date_of_birth` check and no ID verification anywhere in the schema. 25+ with
+   an ID check is the legal requirement.
+2. **Self-exclusion and deposit limits.** The brochure says a player can set a
+   daily or weekly limit, lock themselves out, and close their account.
+   `grep -n "self_exclu\|deposit_limit" supabase/migrations/` returns only FAQ
+   copy and intent-detection keywords in `0011_support.sql` — there is no table,
+   no function and no trigger. Nothing enforces it.
+
+`0029_float_safety.sql` was drafted to close both (age gate on
+`date_of_birth`, `play_limits` with a 24-hour delay on raising a limit,
+`self_exclusions`, `blocked_for_play()`, and the same gates as triggers on
+`rounds` and `payment_orders`) and was **not committed**: the sandbox has no
+Postgres and no route to `*.supabase.co`, so it could not be executed once, and
+shipping an untested `create or replace function float_offer()` plus a
+`before insert` trigger on `rounds` is a good way to take the live pilot down.
+Write it, test it against a real branch database, then commit it.
 
 ## The two rates, and the number that follows
 
