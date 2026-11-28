@@ -15,6 +15,7 @@ node pitch/model.mjs       # figures.json — the whole model
 python3 pitch/charts.py    # the four charts, in the app's palette
 python3 pitch/deck.py      # FloatBet-Investor-Deck.pdf
 python3 pitch/build_xlsx.py  # FloatBet-Model.xlsx
+python3 pitch/brochure.py    # FloatBet-Brochure.pdf (player-facing)
 ```
 
 Requires `matplotlib`, `reportlab` and `pillow` for the Python steps:
@@ -27,7 +28,9 @@ pip install --break-system-packages matplotlib reportlab pillow
 
 | File | What it is |
 |---|---|
-| `FloatBet-Investor-Deck.pdf` | The deck. Eight pages, send as-is. |
+| `FloatBet-Brochure.pdf` | The PLAYER brochure. Three pages, A4, print- or WhatsApp-ready. |
+| `brochure.py` | Builds it, from the app's own artwork in `public/art` |
+| `FloatBet-Investor-Deck.pdf` | The investment deck. Ten pages, send as-is. |
 | `ONE-PAGER.md` | The same argument in one page, for an email or a WhatsApp |
 | `model.mjs` | Turnover, GGR, payout volatility, capital sizing |
 | `payments.mjs` | The fee-waterfall model that decides whether a player is profitable |
@@ -52,6 +55,16 @@ deck moves with them:
 3. **The flat UGX 1,500 payout fee.** Published Ugandan PSP rates range from a
    flat fee to 0.1–0.3% of payout. At a percentage the entire economics change
    (`payments.mjs` shows both). Get a quote in writing before quoting this deck.
+
+## Two audiences, one set of facts
+
+The **investor deck** argues about the margin. The **brochure** sells the product.
+They must not disagree on a single number, which is why both are generated and why
+the brochure states the 80% / 65% return on the page in body type rather than
+burying it in a footer. A brochure allowed to round the odds up would make every
+other document here worthless — and it is the first thing a regulator would read.
+
+The brochure's rule: it may be loud, but it may not be wrong.
 
 ## The two rates, and the number that follows
 
