@@ -11,9 +11,10 @@ with it, and the two cannot drift.
 ## Rebuild everything
 
 ```bash
-node pitch/model.mjs      # figures.json — the whole model
-python3 pitch/charts.py   # the four charts, in the app's palette
-python3 pitch/deck.py     # FloatBet-Investor-Deck.pdf
+node pitch/model.mjs       # figures.json — the whole model
+python3 pitch/charts.py    # the four charts, in the app's palette
+python3 pitch/deck.py      # FloatBet-Investor-Deck.pdf
+python3 pitch/build_xlsx.py  # FloatBet-Model.xlsx
 ```
 
 Requires `matplotlib`, `reportlab` and `pillow` for the Python steps:
@@ -32,6 +33,8 @@ pip install --break-system-packages matplotlib reportlab pillow
 | `payments.mjs` | The fee-waterfall model that decides whether a player is profitable |
 | `charts.py` | The four charts |
 | `deck.py` | Renders the PDF from `figures.json` |
+| `FloatBet-Model.xlsx` | The same model with live formulas, so the partnership can change an assumption and watch the deck move |
+| `build_xlsx.py` | Builds that workbook from `figures.json` |
 | `figures.json` | Generated. Do not edit. |
 
 ## The two assumptions to attack first
@@ -46,6 +49,20 @@ deck moves with them:
 2. **The flat UGX 1,000 payout fee.** Published Ugandan PSP rates range from a
    flat fee to 0.1–0.3% of payout. At a percentage the entire economics change
    (`payments.mjs` shows both). Get a quote in writing before quoting this deck.
+
+## The two numbers the whole deck rests on
+
+**UGX 1,083.** What one million shillings staked loses, at the PSP prices we can
+see today. House win 21,250 → 30% GGR tax −6,375 → 15,533 in payment fees →
+425 in referrals. Every scenario in the deck is negative for this one reason.
+
+**UGX 128,120.** The deposit at which a player stops being a loss. The withdrawal
+fee is flat, so it does not shrink with the ticket; below this line the fee eats
+the entire house margin on the deposit. At 0.3% of payouts instead of a flat fee,
+it collapses to nothing and the business works at ordinary Ugandan ticket sizes.
+
+Those two numbers are why the ask is what it is and why the first commercial task
+is a PSP negotiation, not a marketing plan.
 
 ## Where the external figures come from
 

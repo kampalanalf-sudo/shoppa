@@ -84,7 +84,7 @@ def stat_row(items):
     for value, label in items:
         cells.append(Paragraph(value, BIGNUM))
         labels.append(Paragraph(label.upper(), LABEL))
-    t = Table([cells, labels], colWidths=[170*mm/len(items)]*len(items), hAlign="LEFT")
+    t = Table([cells, labels], colWidths=[172*mm/len(items)]*len(items), hAlign="LEFT")
     t.setStyle(TableStyle([
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("BOTTOMPADDING", (0, 0), (-1, 0), 1),
@@ -144,9 +144,9 @@ def build():
               "is not a development raise.",
               BODY),
           Spacer(1, 5*mm),
-          stat_row([(f"UGX {F['hold']*100:.2f}%", "hold on turnover"),
-                    (f"{F['holdAfterTax']*100:.2f}%", "after gaming tax"),
-                    ("14", "games live"),
+          stat_row([(f"{F['hold']*100:.2f}%", "hold on turnover"),
+                    (f"{F['holdAfterTax']*100:.2f}%", "after the gaming tax"),
+                    ("14", "games live and settled"),
                     ("0", "lines of code to write")]),
           Spacer(1, 9*mm),
           img("capital.png", 168*mm),
@@ -199,11 +199,15 @@ def build():
           img("waterfall.png", 168*mm),
           Spacer(1, 4*mm),
           Paragraph(
-              "Per UGX 1,000,000 staked, the house wins about UGX 21,250. After the 30% GGR tax it "
-              "keeps UGX 14,875. Paying that money back out — a 2.5% collection fee on the deposit "
-              "and a flat UGX 1,000 per withdrawal — costs around UGX 15,500. <b>The margin is thinner "
-              "than the transaction costs.</b> That is not a rounding error; it is the central "
-              "operating problem of a low-stake casino in Uganda.", BODY),
+              f"Per UGX 1,000,000 staked, the house wins about UGX {pm['houseWin']:,}. After the "
+              f"30% GGR tax it keeps UGX {pm['netGameRevenue']:,}. Paying that money back out — a "
+              f"{F['inputs']['pay']['collectPct']*100:.1f}% collection fee on the deposit plus "
+              f"UGX {F['inputs']['pay']['payoutFee']:,} and {F['inputs']['pay']['topupsPerDeposit']} "
+              f"withdrawals per deposit — costs UGX {pm['paymentCost']:,}. Referral rewards are "
+              f"UGX {pm['referral']:,} more. <b>Per million staked the business loses UGX "
+              f"{abs(pm['contribution']):,}.</b> That is not a rounding error; it is the central "
+              "operating problem of a low-stake casino in Uganda, and it is presentable only "
+              "because it has a fix.", BODY),
           callout("Read every number in this deck with that in mind: at these stakes, the business is won "
                   "on payment cost and player retention, not on the game maths.", ROSE),
           PageBreak()]
@@ -224,7 +228,7 @@ def build():
                "Collections plus payouts. This is the largest single cost after tax and it is a "
                "negotiating position, not a fact of nature — percentage payout pricing and batched "
                "sweeps are both on the table with any serious PSP."],
-              ["Recycling", "3× per deposit",
+              ["Recycling", f"{F['recycle']}× per deposit",
                "How many times a deposited shilling is staked before it leaves. Works out to 2–3 "
                "deposits a month per active player at a UGX 20,000 average. The single biggest "
                "lever on revenue that does not require a new player."],
@@ -246,85 +250,126 @@ def build():
           PageBreak()]
 
     # ------------------------------------------------------- 4. growth model
-    S += [Paragraph("04 · GROWTH MODEL", KICKER),
-          Paragraph("Steady players, honest arithmetic, no hockey stick.", H1),
+    S += [Paragraph("04 · WHAT THE BUSINESS EARNS", KICKER),
+          Paragraph("At today's PSP pricing, this business does not make money.", H1),
           Paragraph(
-              "These are not targets pulled from a market report, and they are not driven by a guess "
-              "at how many times a Ugandan player taps spin. Turnover is built from the bottom: "
-              "players × deposits per month × deposit size × "
-              f"{F['recycle']}× recycling. The payout volatility on top is simulated from the real "
-              f"games, at the real stake limits (UGX {F['inputs']['minStake']:,}–"
-              f"{F['inputs']['maxStake']:,}) and the real blended hold.", BODY),
+              "Turnover is built from the bottom, not from a guess at how many times a Ugandan player "
+              "taps spin: players × deposits per month × deposit size × "
+              f"{F['recycle']}× recycling. The payout variance on top is simulated from the real games "
+              f"at the real stake limits (UGX {F['inputs']['minStake']:,}–{F['inputs']['maxStake']:,}) "
+              "and the real blended hold. The gaming tax and the payment rails are then charged "
+              "against that — both of them, because a model that charges one and not the other is "
+              "how a deck ends up promising money that does not exist.", BODY),
           Spacer(1, 2*mm)]
 
-    rows = [["Scenario", "Players", "Deposit / mo", "Turnover / 6mo", "GGR", "Net after tax"]]
-    for label, key in [("Pilot", "launch"), ("Growth", "growth"), ("Scale (24mo)", "scale")]:
+    rows = [["Scenario", "Players", "Deposit / mo", "Turnover / 6mo", "GGR", "Payment cost", "Net"]]
+    for label, key in [("Pilot", "launch"), ("Growth", "growth"), ("Growth, 50× cap", "growthCapped"), ("Scale (24mo)", "scale")]:
         m = s[key]
         rows.append([label, f"{m['dau']:,}", f"UGX {m['avgDeposit']:,}",
-                     ugx(m["turnover"]), ugx(m["ggr"]), ugx(m["netAfterTax"])])
-    t = kv_table(rows[1:], widths=(26*mm, 20*mm, 28*mm, 32*mm, 30*mm, 34*mm), header=rows[0])
-    S += [t, Spacer(1, 5*mm)]
+                     ugx(m["turnover"]), ugx(m["ggr"]), ugx(m["paymentCost"]), ugx(m["netAfterTax"])])
+    t = kv_table(rows[1:], widths=(30*mm, 18*mm, 26*mm, 28*mm, 24*mm, 26*mm, 28*mm), header=rows[0])
+    S += [t, Spacer(1, 4*mm)]
 
     S += [Paragraph(
-        f"At {s['growth']['dau']:,} active players depositing UGX {s['growth']['avgDeposit']:,} two or "
-        f"three times a month, the platform turns over UGX {ugx(s['growth']['turnover'])} in six months "
-        f"and clears UGX {ugx(s['growth']['netAfterTax'])} after the gaming tax — on a "
-        f"{s['growth']['margin']*100:.1f}% realised margin, which is the blended hold plus the payout "
-        "variance of the actual games. Modest, and real.", BODY),
-        Spacer(1, 2*mm),
-        img("volatility.png", 168*mm),
+        f"Every scenario loses money, and the reason is one line: a flat payout fee. At "
+        f"{s['growth']['dau']:,} players depositing UGX {s['growth']['avgDeposit']:,} two or three "
+        f"times a month, turnover is UGX {ugx(s['growth']['turnover'])} and the games keep "
+        f"UGX {ugx(s['growth']['ggr'])}. The rails cost UGX {ugx(s['growth']['paymentCost'])}. "
+        f"<b>That is a loss of UGX {ugx(abs(s['growth']['netAfterTax']))} after six months and "
+        f"{s['growth']['dau']:,} players.</b>", BODY),
         Spacer(1, 3*mm),
+        Paragraph("What makes it work", H2),
         Paragraph(
-            "The red bars are why a casino needs capital even when it is profitable on average. "
-            f"Over 180 days there will be a day when the games pay out more than they take in — at "
-            f"{s['growth']['dau']} players, roughly UGX {abs(s['growth']['worstDay']):,.0f} on the worst "
-            f"one, and a peak-to-trough run of about UGX {s['growth']['maxDrawdown']:,.0f}. Winners "
-            "must be paid on that day, in full, immediately. That is what the float is for.", BODY),
+            f"The break-even deposit is <b>UGX {s['growth']['breakevenDeposit']:,}</b> — not because "
+            "the games are unfair, but because below that a fixed withdrawal fee eats the entire "
+            "house margin on the deposit. The chart below is that sentence, and it is the most "
+            "useful page in this deck: negotiate the red line down to the green one and the business "
+            "works at ticket sizes Ugandan players actually deposit.", BODY),
+        Spacer(1, 1*mm),
+        img("breakeven.png", 168*mm),
+        PageBreak()]
+
+    # what the float has to survive, on its own page
+    S += [Paragraph("04 · WHAT THE FLOAT HAS TO SURVIVE", KICKER),
+          Paragraph("A profitable month still has a losing Tuesday.", H1),
+          Paragraph(
+              "The averages above are not what the bank account sees. On any given day the games "
+              "can pay out more than they take in, and that day the winners are paid in full, "
+              "immediately, out of the float. The simulation below is 180 days of the real games at "
+              f"the real stake limits, at {s['growth']['dau']} players.", BODY),
+          Spacer(1, 2*mm),
+          img("volatility.png", 168*mm),
+        Spacer(1, 5*mm),
+        Paragraph("How the float is sized", H2),
+        kv_table([
+            ["Worst day", f"UGX {abs(s['growth']['worstDay']):,.0f}", "the highest single day of net payouts in 180 simulated days"],
+            ["Worst 7-day run", f"UGX {abs(s['growth']['worst7']):,.0f}", "a bad week is worse than a bad day, and money takes days to clear"],
+            ["Largest single round", f"UGX {s['growthCapped']['biggestRoundPayout']:,.0f}", "one spin can pay this instantly, on top of the day's losses — the 50× cap is what keeps it this small"],
+            ["Float held", f"UGX {cap['payoutFloat']:,.0f}", "roughly twice the worst seven days, plus one capped round"],
+            ["Peak-to-trough", f"UGX {s['growth']['maxDrawdown']:,.0f}", "what the float has to sit through without breaking"],
+        ], widths=(40*mm, 32*mm, 98*mm)),
+        Spacer(1, 4*mm),
+        Paragraph(
+            "The float is not profit and it is not spent — it sits at the payment provider, "
+            "ready to pay a winner the hour they win. The worst case above is why it is UGX "
+            f"{cap['payoutFloat']/1e6:.0f}m and not the UGX 1m a spreadsheet average would suggest.",
+            BODY),
         PageBreak()]
 
     # ------------------------------------------------------- 5. the risk nobody prices
-    S += [Paragraph("05 · THE RISK THAT IS NOT IN THE MODEL", KICKER),
-          Paragraph("One spin can pay out UGX 45 million.", H1),
+    S += [Paragraph("05 · THE RISK THAT WAS NOT IN THE MODEL", KICKER),
+          Paragraph("One spin could have paid out UGX 45 million. It cannot now.", H1),
           Paragraph(
-              f"The stake ceiling is UGX {F['inputs']['maxStake']:,} a round. Limbo, crash and mines "
-              "allow high targets, and a 450× target on a maximum stake is a "
-              f"<b>UGX {F['biggestSingleRoundToday']:,}</b> payout from a single spin. Nothing in the "
-              "current code caps a win. The house edge makes that rare; it does not make it "
-              "impossible on a Tuesday in the first month, before there is a float to absorb it.",
-              BODY),
+              f"Stakes are capped at UGX {F['inputs']['maxStake']:,} a round. Wins were not. Limbo, "
+              "crash and mines let a player choose a high target, and a 450× target on a maximum "
+              f"stake is a <b>UGX {F['biggestSingleRoundToday']:,}</b> payout from one spin — four and "
+              "a half times the entire payout float, against a player base that had not yet "
+              "deposited enough to cover it. The house edge made that rare. It did not make it "
+              "impossible on a Tuesday in the first month.", BODY),
           Spacer(1, 2*mm),
-          Paragraph("Capping the win is a product decision with a price", H2),
+          Paragraph("We capped it at 50× the stake, and shipped the cap", H2),
           Paragraph(
-              "A cap on a single round's payout removes most of that tail. It also changes the "
-              f"games: at 200–300 players, our simulation puts the realised margin at "
-              f"<b>{s['growthCapped']['margin']*100:.1f}%</b> against {s['growth']['margin']*100:.1f}% "
-              f"uncapped, and the largest single payout falls from "
-              f"<b>UGX {s['growth']['biggestRoundPayout']:,}</b> to "
-              f"<b>UGX {s['growthCapped']['biggestRoundPayout']:,}</b>. The cap is <i>more</i> "
-              "profitable and a <i>worse</i> product for the player chasing a jackpot — which is "
-              "exactly the trade an investor, not an engineer, should be asked to approve.", BODY),
+              "A single round now pays at most 50× what was staked: UGX 5,000,000 at the maximum "
+              "stake, and 50,000 on a 1,000 stake that no ordinary round reaches. The cap is a "
+              "setting in the database, not a constant in the code, so it can be raised as the "
+              "float grows.", BODY),
+          Spacer(1, 1*mm),
+          Paragraph(
+              "The multiplier the player rolled is still the multiplier the board animates and the "
+              "round history records. What changes is the money, and a capped round is <i>labelled</i> "
+              "capped on the player's screen and in the ledger. Paying less than the board shows "
+              "without saying so would be the one thing this product must never do.", BODY),
           Spacer(1, 3*mm),
           kv_table([
-              ["Largest payout today", f"UGX {F['biggestSingleRoundToday']:,} from one round"],
-              ["Largest seen at 300 players", f"UGX {s['growth']['biggestRoundPayout']:,}"],
-              ["Worst day at 300 players", f"UGX {abs(s['growth']['worstDay']):,.0f}"],
-              ["Float recommended", f"UGX {cap['payoutFloat']:,.0f} held at the payment provider"],
-              ["With a 50× cap", f"largest payout UGX {s['growthCapped']['biggestRoundPayout']:,}, worst day UGX {abs(s['growthCapped']['worstDay']):,.0f}"],
-          ], widths=(56*mm, 114*mm)),
+              ["Largest payout possible before", f"UGX {F['biggestSingleRoundToday']:,} from one round"],
+              ["Largest payout possible now", f"UGX {F['inputs']['maxStake'] * 50:,} (50× a maximum stake)"],
+              ["Largest seen at 300 players, capped", f"UGX {s['growthCapped']['biggestRoundPayout']:,}"],
+              ["Worst day at 300 players, capped", f"UGX {abs(s['growthCapped']['worstDay']):,.0f}"],
+              ["Worst 7 days, capped", f"UGX {abs(s['growthCapped']['worst7']):,.0f}"],
+              ["Peak-to-trough, capped", f"UGX {s['growthCapped']['maxDrawdown']:,.0f}"],
+              ["Float held", f"UGX {cap['payoutFloat']:,.0f} at the payment provider"],
+          ], widths=(64*mm, 106*mm)),
           Spacer(1, 4*mm),
           Paragraph(
-              "Our recommendation: cap the win per round, hold the float sized above, and review the "
-              "cap quarterly against real player behaviour rather than treating it as permanent.",
-              BODY),
+              "Capping the win does not change the average — the house edge already saw to that — "
+              "but it cuts the tail, and the tail is what empties a young operator's float. It is "
+              "also a <i>worse</i> product for the player chasing a jackpot, and we took that trade "
+              "deliberately. The cap is reviewed quarterly against real player behaviour rather than "
+              "treated as permanent. An investor should know it exists, because it is the kind of "
+              "decision that gets made the other way when nobody is watching.", BODY),
           PageBreak()]
 
     # ------------------------------------------------------- 6. the ask
     S += [Paragraph("06 · THE ASK", KICKER),
-          Paragraph(f"UGX {rec/1e6:.0f} million for 25% of the company.", H1),
+          Paragraph(f"UGX {rec/1e6:.0f} million, and none of it is spent on software.", H1),
           Paragraph(
-              "Structured as partnership investment: the money buys a quarter of the venture, and the "
-              "partnership brings what a licence-holder needs — local standing, a bank relationship, "
-              "and the patience to let a low-margin business compound.", BODY),
+              "This is a balance-sheet raise, not a burn. Two thirds of the ask is the regulator's "
+              "paid-up capital requirement, which stays in the company's bank account and is "
+              "verifiable by the investor at any time; the float sits at the payment provider and is "
+              "drawn down and replenished daily. The equity we would give up is a separate "
+              "conversation, and we would rather price it off the pilot's real numbers than invent "
+              "a valuation here — a pitch that names a percentage before the first paying player is "
+              "a pitch asking to be lied to.", BODY),
           Spacer(1, 3*mm),
           kv_table([
               ["Regulatory capital", f"UGX {cap['regulatory']/1e6:.0f}m",
@@ -341,7 +386,7 @@ def build():
           Paragraph("What the partnership gets", H2)]
     S += [kv_table([
         ["A product", "Built, tested, deployed, and in production. The engineering risk is behind it."],
-        ["A margin", f"{F['hold']*100:.2f}% hold on turnover, {F['holdAfterTax']*100:.2f}% after tax — thin, known, and measurable per game."],
+        ["A margin", f"{F['hold']*100:.2f}% hold on turnover, {F['holdAfterTax']*100:.2f}% after the gaming tax — thin, known, and measurable per game. It does not yet cover a flat payout fee; section 04 shows what does."],
         ["A licence path", "A Ugandan entity, a compliant platform, and the capital the regulator asks for."],
         ["A way out", "This is a cash business with no inventory and no debtors. Value accrues in the float and the player base, not in a valuation multiple."],
     ], widths=(34*mm, 136*mm))]
@@ -350,9 +395,11 @@ def build():
           Paragraph(
               "We are not claiming that a 2% hold rate is easy money, that mobile-money fees will "
               "fall, or that Ugandan players will suddenly start depositing ten times more. The "
-              "numbers above assume they do not. The investment case rests on two things we control — "
-              "payment cost and retention — and one we do not: that the regulator continues to license "
-              "remote operators on the current terms.", BODY),
+              "numbers above assume they do not, and they show a loss at every size in section 04. "
+              "The investment case rests on three things: that a PSP will quote percentage payout "
+              "pricing, that the average deposit lands above UGX 20,000, and that recycling holds at "
+              "3×. Every one is measurable in the first pilot month, and the pitch should be judged "
+              "on those three numbers rather than on the ones printed here.", BODY),
           PageBreak()]
 
     # ------------------------------------------------------- 7. the numbers page
@@ -365,7 +412,8 @@ def build():
               ["Gaming tax", "30% of GGR", "Lotteries & Gaming (Amendment) Act 2026, effective 1 July 2026"],
               ["Player withholding", "15% of net winnings", "Deducted by the operator before payout"],
               ["Collection fee", "2.5% of deposit", "Typical Ugandan mobile-money collection rate"],
-              ["Payout fee", "UGX 1,000 flat", "Conservative. Percentage pricing improves every line above"],
+              ["Payout fee", f"UGX {F['inputs']['pay']['payoutFee']:,} flat", "Top of the published Ugandan range. The flat fee, not the percentage, is what makes section 04 negative"],
+              ["Withdrawals per deposit", f"{F['inputs']['pay']['topupsPerDeposit']}", "Players take money out in pieces, so one deposit generates more than one payout"],
               ["Recycling", f"{F['recycle']}× per deposit", "How many times a shilling is staked before it is withdrawn"],
               ["Deposits per month", "2–3", "Per active player, from 60-player pilot to 1,200-player scale"],
               ["Minimum stake", f"UGX {F['inputs']['minStake']:,}", "Enforced in start_round"],
@@ -379,7 +427,7 @@ def build():
               "<font face='Courier'>pitch/model.mjs</font>. Re-run it and the tables change. That is the "
               "point: every figure in this deck is reproducible from the code that would run the "
               "business.", SMALL),
-          Spacer(1, 8*mm),
+          Spacer(1, 6*mm),
           Paragraph("Next steps", H2),
           Paragraph(
               "<b>1.</b> A working call where you pick apart the model above.<br/>"
@@ -388,9 +436,9 @@ def build():
               "<b>3.</b> Term sheet, entity, and the licence application.<br/>"
               "<b>4.</b> Soft launch to a few hundred players at deliberately low stake limits while "
               "the float and the payout pricing are proven.", BODY),
-          Spacer(1, 10*mm),
-          callout("Ask: UGX " + f"{rec/1e6:.0f}m for 25%. First close targeted within 60 days.", NEON),
-          Spacer(1, 6*mm),
+          Spacer(1, 7*mm),
+          callout("Ask: UGX " + f"{rec/1e6:.0f}m. First close targeted within 60 days, on a paid pilot's numbers rather than on this deck's.", NEON),
+          Spacer(1, 5*mm),
           Paragraph(
               "Prepared by the FloatBet team. Projections are modelled, not promised; the tax "
               "position reflects the 2026 amendments and should be confirmed with a Ugandan tax "

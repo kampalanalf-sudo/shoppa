@@ -22,7 +22,9 @@ const GAME = {
   licence: { application: 25e6, annual: 25e6, minCapital: 250e6 },  // UGX, national
   // mobile money: 2.5% per collection, ~1,500 UGX per payout (payatlas/shashura
   // published UGX rates). Deposits are split into several top-ups in practice.
-  pay: { collectPct: 0.025, payoutFee: 1500, topupsPerDeposit: 1.6 },
+  pay: { collectPct: 0.025, payoutFee: 1500, topupsPerDeposit: 1.6, withdrawPct: 0, withdrawRatio: 0.75 },
+  // referral_settings.rate in 0024; applied to house profit, not to stakes
+  referralRate: 0.02,
 }
 
 const blendedRtp = Object.keys(GAME.mix).reduce((s, k) => s + GAME.mix[k] * GAME.rtp[k], 0)
@@ -84,7 +86,7 @@ function scenario({ dau, avgDeposit, depositsPerMonth, cap = null, seed = 11 }) 
   // implies, at the average stake the app actually sees.
   const avgStake = 900
   const rounds = Math.round(turnover / avgStake)
-  let paid = 0, biggest = 0
+  let paid = 0, staked = 0, biggest = 0
   const perDay = Math.max(1, Math.round(rounds / days))
   const daily = []
   for (let d = 0; d < days; d++) {
@@ -93,11 +95,44 @@ function scenario({ dau, avgDeposit, depositsPerMonth, cap = null, seed = 11 }) 
       const { st, pay } = m.round(cap)
       if (pay > biggest) biggest = pay
       g += st - pay
+      staked += st
       paid += pay
     }
     daily.push(g)
   }
-  const ggr = turnover - paid
+  /*
+   * GGR FROM THE SIMULATION'S OWN DENOMINATOR.
+   *
+   * The obvious line here is `turnover - paid`, and it is wrong: `turnover` is
+   * the deposit-driven figure the scenario intends (270m at the growth case),
+   * but `paid` comes from rounds staked at a sampled average stake, and the
+   * two do not agree — the simulation staked 259.8m, not 270m. Subtracting one
+   * from the other silently credited the operator with 10.2m of GGR that no
+   * round ever produced, and turned a 0.93% realised margin into a 4.7% one.
+   *
+   * Found by building the spreadsheet beside this file: the formula version
+   * said 5.7m of GGR where the simulation said 12.6m, and the simulation was
+   * the one lying.
+   *
+   * So the realised return is measured as a RATIO over the simulated rounds,
+   * and applied to the turnover the scenario actually means.
+   */
+  /*
+   * TWO JOBS, TWO ANSWERS.
+   *
+   * The simulation exists to answer "how bad can a week get", not "what is the
+   * margin" — it samples the arcade games, at 99% RTP, so its realised return is
+   * a touch under 99% and no use as a blended figure. (Its own GGR is also
+   * measured over the rounds it staked, not over the turnover the scenario
+   * means, and the two differ by about 4%.)
+   *
+   * So: EXPECTED GGR comes from the blended hold over the scenario's turnover,
+   * which is the same number the waterfall on page 3 of the deck is built from.
+   * The simulation supplies only the tails below — worst day, worst week,
+   * drawdown — which is what the float is sized on.
+   */
+  const realisedRtp = paid / staked
+  const ggr = turnover * hold
   let worstDay = Math.min(...daily)
   let worst7 = 0, worst30 = 0, peak = 0, cum = 0, maxDrawdown = 0
   for (let d = 0; d < days; d++) {
@@ -107,15 +142,49 @@ function scenario({ dau, avgDeposit, depositsPerMonth, cap = null, seed = 11 }) 
     if (d >= 6) { const w = daily.slice(d - 6, d + 1).reduce((a, b) => a + b, 0); if (w < worst7) worst7 = w }
     if (d >= 29) { const w = daily.slice(d - 29, d + 1).reduce((a, b) => a + b, 0); if (w < worst30) worst30 = w }
   }
+  // ---- what it costs to run money through the rails --------------------------
+  // The whole argument of the deck is that the flat payout fee decides whether a
+  // small-stake casino is viable. A scenario that counted the gaming tax but not
+  // the payment fees would flatter every number on the page, so it charges both —
+  // per DEPOSIT, because that is how the PSP bills.
+  const feeOnDeposit = avgDeposit * GAME.pay.collectPct
+  // What leaves the system, as a share of what came in. Not 100%: the house keeps
+  // its margin and the player keeps playing with some of the rest.
+  const withdrawnPerDeposit = avgDeposit * GAME.pay.withdrawRatio
+  // A PSP charges EITHER a flat fee per withdrawal (the published Ugandan
+  // schedule) OR a percentage of it. `withdrawPct` of 0 means the flat model.
+  const feeOnWithdrawal = GAME.pay.withdrawPct > 0
+    ? withdrawnPerDeposit * GAME.pay.withdrawPct
+    : GAME.pay.payoutFee * GAME.pay.topupsPerDeposit
+  const paymentCost = Math.round(totalDeposits * (feeOnDeposit + feeOnWithdrawal))
+  const referralCost = Math.round(ggr * GAME.referralRate)
+  const afterTax = ggr * (1 - GAME.ggrTax)
+
   return {
     dau, avgDeposit, depositsPerMonth, cap, months,
     deposited: Math.round(deposited), turnover: Math.round(turnover),
     ggr: Math.round(ggr), margin: +(ggr / turnover).toFixed(4),
-    netAfterTax: Math.round(ggr * (1 - GAME.ggrTax)),
+    // what the simulator actually paid, as a check on the arcade model only
+    realisedRtp: +realisedRtp.toFixed(4),
+    afterTax: Math.round(afterTax),
+    paymentCost,
+    referralCost,
+    feeOnDeposit: Math.round(feeOnDeposit),
+    feeOnWithdrawal: Math.round(feeOnWithdrawal),
+    // Everything the operator actually keeps: GGR, less the gaming tax, less
+    // the referral share of what the house keeps, less the payment rails.
+    netAfterTax: Math.round(afterTax - referralCost - paymentCost),
+    profitable: afterTax - referralCost - paymentCost > 0,
     worstDay: Math.round(worstDay), worst7: Math.round(worst7),
     worst30: Math.round(worst30), maxDrawdown: Math.round(maxDrawdown),
     biggestRoundPayout: Math.round(biggest),
     avgDailyTurnover: Math.round(turnover / days),
+    // what a deposit must be worth for THAT DEPOSIT to break even, at the
+    // blended hold: solve D·R·hold·(1−tax)·(1−ref) = D·collectPct + fee·topups
+    breakevenDeposit: Math.round(
+      (GAME.pay.payoutFee * GAME.pay.topupsPerDeposit) /
+      (RECYCLE * hold * (1 - GAME.ggrTax) * (1 - GAME.referralRate) - GAME.pay.collectPct)
+    ),
   }
 }
 
@@ -130,9 +199,13 @@ const perMillion = {
   recycle: 3,
   collectFees: Math.round((1_000_000 / 3) * GAME.pay.collectPct),
   payoutFees: Math.round(3 * GAME.pay.payoutFee * GAME.pay.topupsPerDeposit),
+  // 2% of what the house keeps, per referral_settings. On GGR, not on turnover —
+  // see referral_profit() in 0024, which applies the rate to house profit only.
+  referral: Math.round(hold * 1_000_000 * GAME.referralRate),
 }
 perMillion.paymentCost = perMillion.collectFees + perMillion.payoutFees
-perMillion.contribution = perMillion.netGameRevenue - perMillion.paymentCost
+perMillion.totalCost = perMillion.paymentCost + perMillion.referral
+perMillion.contribution = perMillion.netGameRevenue - perMillion.totalCost
 perMillion.contributionPct = +(perMillion.contribution / 1_000_000).toFixed(4)
 
 // ------------------------------------------------------------------- capital --

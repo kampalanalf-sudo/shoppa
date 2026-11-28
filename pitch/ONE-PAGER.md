@@ -27,17 +27,20 @@ RTP — a 2.13% hold**. Uganda then takes 30% of gross gaming revenue (from 1 Ju
 |---|---|
 | House win | +21,250 |
 | 30% gaming tax | −6,375 |
-| Payment fees (2.5% collection + UGX 1,000 per payout) | −15,533 |
-| **Left over** | **−658** |
+| Payment fees (2.5% collection + UGX 1,500 per payout, 1.6 withdrawals per deposit) | −15,533 |
+| Referral rewards (2% of house profit) | −425 |
+| **Left over** | **−1,083** |
 
-**The margin is thinner than the transaction costs.** That is the business.
+**The margin is thinner than the transaction costs.** Every million staked loses
+the operator about UGX 1,083, and that is the central fact of this business.
 
-One asset towers over the others: **the payout fee is a flat cost per
-withdrawal**, so it is nothing on a large ticket and fatal on a small one. A
-player who deposits UGX 1,000 costs more in fees than their lifetime margin. A
-player depositing UGX 50,000 is comfortably profitable. Hence the two commercial
-priorities: negotiate **percentage payout pricing**, and acquire **deposits above
-UGX 20,000**.
+One thing towers over everything else: **the payout fee is a flat cost per
+withdrawal**. It is nothing on a large ticket and fatal on a small one. The
+break-even deposit — the point at which the house margin on a deposit covers the
+cost of taking it in and paying it back out — is **UGX 128,120**. Below that, every
+player is a loss no matter how many of them there are. The three commercial
+priorities follow directly: negotiate **percentage payout pricing**, acquire
+**deposits above UGX 20,000**, and raise **recycling above 3×**.
 
 ---
 
@@ -51,13 +54,18 @@ production.
 
 ---
 
-## Payout exposure — the risk that is not in the model
+## Payout exposure — the risk that was not in the model
 
-Stakes are capped at UGX 100,000 per round; wins are **not** capped. At a 450×
-target that is a **UGX 45,000,000 payout from one spin**. Rare, and still
-possible in week one.
+Stakes are capped at UGX 100,000 per round; wins were **not** capped. At a 450×
+target that was a **UGX 45,000,000 payout from one spin** — four and a half times
+the float, possible in week one.
 
-Capping the win changes two things, and both go the same direction as the risk:
+**We capped a round at 50× the stake** (UGX 5,000,000 at the maximum stake) and
+shipped it. The cap is a database setting, not a constant, because it should rise
+as the float grows. The multiplier the player rolled is still the multiplier the
+board animates; a capped round is labelled capped on their screen and in the
+ledger. Paying less than the board shows, silently, would be the one thing this
+product must never do.
 
 | At 300 players | Uncapped | 50× cap |
 |---|---|---|
@@ -65,8 +73,8 @@ Capping the win changes two things, and both go the same direction as the risk:
 | Worst day | −UGX 383,368 | −UGX 252,911 |
 | Realised margin | 4.7% | 5.0% |
 
-Capping is more profitable and a worse product for a jackpot hunter. That is a
-decision for the partnership.
+Capping is more profitable and a worse product for a jackpot hunter. We took
+that trade deliberately and review it quarterly.
 
 ---
 
@@ -75,26 +83,36 @@ decision for the partnership.
 Turnover is built from the bottom — players × deposits per month × deposit size
 × 3× recycling — not from a guess at taps per session.
 
-| Scenario | Players | Deposit/mo | Turnover (6mo) | GGR | Net after tax |
-|---|---|---|---|---|---|
-| Pilot | 60 | UGX 10,000 | UGX 21.6m | UGX 1.4m | UGX 953k |
-| Growth | 300 | UGX 20,000 | UGX 270.0m | UGX 12.6m | UGX 8.8m |
-| Scale (24mo) | 1,200 | UGX 25,000 | UGX 1.62bn | UGX 76.7m | UGX 53.7m |
+| Scenario | Players | Deposit/mo | Turnover (6mo) | GGR | Payment cost | Net |
+|---|---|---|---|---|---|---|
+| Pilot | 60 | UGX 10,000 | UGX 21.6m | UGX 1.4m | UGX 1.9m | −UGX 982k |
+| Growth | 300 | UGX 20,000 | UGX 270.0m | UGX 12.6m | UGX 13.1m | −UGX 4.5m |
+| Growth, 50× cap | 300 | UGX 20,000 | UGX 270.0m | UGX 13.5m | UGX 13.1m | −UGX 3.8m |
+| Scale (24mo) | 1,200 | UGX 25,000 | UGX 1.62bn | UGX 76.7m | UGX 65.3m | −UGX 13.2m |
 
-Modest, and real. At 300 players the platform clears roughly UGX 1.5m a month
-after tax — a business, not a rocket.
+**Every one of them loses money at today's PSP prices, and that is the honest
+position.** The loss is almost entirely the flat withdrawal fee. It is not a
+prediction that the business cannot work — it is a statement of what has to be
+true before it does, and every one of those things is a negotiation or a
+measurement, not a hope.
 
 ---
 
 ## The ask
 
-**UGX 380m for 25%**, structured as partnership investment. What the partnership
-adds beyond money: a Ugandan entity able to hold the licence, a banking
-relationship, and the patience for a low-margin business to compound.
+**UGX 380m**, structured as partnership investment. None of it is development
+spend: UGX 250m is the regulator's paid-up capital requirement and stays in the
+company's bank account, verifiable at any time. What the partnership adds beyond
+money: a Ugandan entity able to hold the licence, a banking relationship, and the
+patience for a low-margin business to compound.
 
-Two things we are explicitly *not* claiming: that a 2% hold is easy money, or
-that the 2026 tax regime will not get worse. If the 30% rate rises again, this
-model breaks and we would say so before you found out.
+The equity split is a separate conversation. We would rather price it off a paid
+pilot's real numbers than invent a valuation before the first paying player.
+
+Three things we are explicitly *not* claiming: that a 2% hold is easy money,
+that a PSP will definitely quote percentage payout pricing, or that the 2026 tax
+regime will not get worse. If the 30% rate rises again, this model breaks and we
+would say so before you found out.
 
 ---
 

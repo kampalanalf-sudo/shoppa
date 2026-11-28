@@ -55,11 +55,11 @@ def waterfall():
     two things that consume it, and what is left — which is, today, less than zero.
     """
     pm = FIG["perMillion"]
-    labels = ["House win", "30% GGR tax", "Payment fees", "Left over"]
-    vals = [pm["houseWin"], -pm["ggrTax"], -pm["paymentCost"], pm["contribution"]]
-    cols = [TEAL, ROSE, VIOLET, NEON if pm["contribution"] >= 0 else "#ff5c5c"]
+    labels = ["House win", "30% GGR tax", "Payment fees", "Referrals", "Left over"]
+    vals = [pm["houseWin"], -pm["ggrTax"], -pm["paymentCost"], -pm["referral"], pm["contribution"]]
+    cols = [TEAL, ROSE, VIOLET, "#7c8ff0", NEON if pm["contribution"] >= 0 else "#ff5c5c"]
 
-    fig, ax = plt.subplots(figsize=(9, 3.9))
+    fig, ax = plt.subplots(figsize=(9, 4.1))
     style(ax)
     bars = ax.bar(labels, vals, color=cols, width=0.55, zorder=3)
     for b, v in zip(bars, vals):
@@ -72,7 +72,8 @@ def waterfall():
     ax.yaxis.set_major_formatter(FuncFormatter(ugx))
     ax.set_ylim(min(vals) * 1.28, max(vals) * 1.22)
     ax.set_ylabel("UGX")
-    ax.set_title("Per UGX 1,000,000 staked: a 2.13% hold cannot pay for a 1,000 UGX payout",
+    ax.set_title(f"Per UGX 1,000,000 staked: a {FIG['hold']*100:.2f}% hold cannot pay for "
+                 f"payment fees plus referral rewards",
                  color="white", fontsize=11.5, fontweight="bold", loc="left", pad=14)
     fig.tight_layout()
     save(fig, "waterfall.png")
@@ -108,8 +109,16 @@ def capital():
     left = 0
     for name, val, col in parts:
         ax.barh(0, val, left=left, color=col, height=0.45, zorder=3)
-        ax.text(left + val / 2, 0, f"{val/1e6:.0f}m", ha="center", va="center",
-                color=INK, fontweight="bold", fontsize=11)
+        # A 10m segment beside a 300m one is 3% of the bar: a centred label there
+        # spills over the neighbour. Put the label above any segment too narrow to
+        # hold it, and keep the wide ones inside.
+        share = val / sum(v for _, v, _ in parts)
+        if share < 0.10:
+            ax.text(left + val / 2, 0.24, f"{val/1e6:.0f}m", ha="center", va="bottom",
+                    color=col, fontweight="bold", fontsize=11)
+        else:
+            ax.text(left + val / 2, 0, f"{val/1e6:.0f}m" if val % 1e6 == 0 else f"{val/1e6:.1f}m",
+                    ha="center", va="center", color=INK, fontweight="bold", fontsize=11)
         left += val
     ax.set_yticks([])
     ax.set_xlim(0, left * 1.02)
@@ -117,43 +126,73 @@ def capital():
     ax.grid(axis="x", linewidth=0.8, alpha=0.4)
     for s in ("top", "right", "left"):
         ax.spines[s].set_visible(False)
-    ax.set_title(f"UGX {left/1e6:.0f}m to open the doors — and every part of it is cash, not spend",
+    ax.set_ylim(-0.45, 0.62)
+    ax.set_title(f"UGX {left/1e6:.0f}m to open the doors — all of it cash, none of it development",
                  color="white", fontsize=12, fontweight="bold", loc="left", pad=14)
     handles = [plt.Rectangle((0, 0), 1, 1, color=col) for _, _, col in parts]
     ax.legend(handles, [n for n, _, _ in parts], loc="upper center", bbox_to_anchor=(0.5, -0.22),
               ncol=3, frameon=False, fontsize=9)
     save(fig, "capital.png")
 
-# --------------------------------------------------- 4. contribution vs ticket size
+# ------------------------------------------- 4. does a deposit pay for itself?
 def breakeven():
-    """Contribution per deposit against deposit size: the flat payout fee is a
-    fixed cost, so small tickets lose money and large ones pay."""
-    net = FIG["holdAfterTax"]        # 1.49% of turnover
-    collect = 0.025
-    recycle = 3
-    xs = [1000, 2000, 5000, 10000, 20000, 50000, 100000, 250000]
-    fig, ax = plt.subplots(figsize=(9, 3.8))
+    """Profit per DEPOSIT against deposit size.
+
+    The unit is the deposit, not the player, because that is how the PSP bills:
+    one collection fee in, a fixed number of withdrawals out, at a flat price
+    each. The flat part does not shrink with the ticket, so the line starts deep
+    negative and climbs. Where it crosses zero is the whole argument of this deck.
+    """
+    pm = FIG["perMillion"]
+    pay = FIG["inputs"]["pay"]
+    tax = FIG["inputs"]["ggrTax"]
+    ref = FIG["inputs"]["referralRate"]
+    recycle = FIG["recycle"]
+    hold = 1 - FIG["blendedRtp"]
+    net = hold * (1 - tax) * (1 - ref)      # house margin on turnover, after tax and referral
+
+    xs = [1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 250_000]
+
+    def per_deposit(d, flat, pct):
+        turnover = d * recycle
+        revenue = turnover * net
+        cost = d * pay["collectPct"] + (flat * pay["topupsPerDeposit"] if flat else 0)
+        cost += d * pay["withdrawRatio"] * pct
+        return revenue - cost
+
+    fig, ax = plt.subplots(figsize=(9, 3.9))
     style(ax)
-    for fee, col, label in [(1000, ROSE, "UGX 1,000 flat payout fee"),
-                            (500, VIOLET, "UGX 500 flat payout fee"),
-                            (0, NEON, "0.3% of payout (no flat fee)")]:
-        ys = []
-        for d in xs:
-            cost = d * collect + (d * 0.75 * 0.003 if fee == 0 else fee)
-            ys.append(d * recycle * net - cost)
+    lines = [
+        (pay["payoutFee"], 0.0, ROSE, f"UGX {pay['payoutFee']:,} flat per withdrawal (today)"),
+        (500, 0.0, VIOLET, "UGX 500 flat per withdrawal (negotiated)"),
+        (0, 0.003, NEON, "0.3% of payout, no flat fee (the goal)"),
+    ]
+    for flat, pct, col, label in lines:
+        ys = [per_deposit(d, flat, pct) for d in xs]
         ax.plot(xs, ys, color=col, linewidth=2.4, marker="o", markersize=4, label=label, zorder=3)
+        # mark where each crosses break-even, if it does within the plotted range
+        for i in range(len(xs) - 1):
+            if ys[i] < 0 <= ys[i + 1]:
+                # straight-line interpolation between the two sampled points
+                x = xs[i] + (xs[i + 1] - xs[i]) * (-ys[i]) / (ys[i + 1] - ys[i])
+                ax.plot([x], [0], marker="o", markersize=8, color=col, mec="white", mew=1.4, zorder=5)
+                ax.annotate(f"UGX {x:,.0f}", (x, 0), textcoords="offset points",
+                            xytext=(0, 16) if x > 20_000 else (0, -22),
+                            ha="center", color=col, fontsize=9.5, fontweight="bold")
+
     ax.axhline(0, color="#e2e8f0", linewidth=0.9, linestyle="--", alpha=0.7)
     ax.set_xscale("log")
     ax.set_xticks(xs)
     ax.set_xticklabels([f"{x//1000}k" for x in xs])
     ax.xaxis.set_minor_formatter(FuncFormatter(lambda v, _: ""))
     ax.yaxis.set_major_formatter(FuncFormatter(ugx))
-    ax.set_xlabel("typical deposit size (UGX)")
-    ax.set_ylabel("profit per player")
+    ax.set_xlabel("deposit size (UGX)")
+    ax.set_ylabel("profit on that deposit")
     ax.legend(frameon=False, fontsize=9, loc="upper left")
-    ax.set_title("The payout fee, not the tax, decides whether a player is profitable",
-                 color="white", fontsize=12, fontweight="bold", loc="left", pad=14)
+    ax.set_title("A deposit does not pay for itself until it is large enough to absorb a fixed withdrawal fee",
+                 color="white", fontsize=11.5, fontweight="bold", loc="left", pad=14)
     save(fig, "breakeven.png")
+
 
 if __name__ == "__main__":
     waterfall(); volatility(); capital(); breakeven()
