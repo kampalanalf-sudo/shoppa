@@ -431,7 +431,7 @@ export function BonniClyve({ onBack, onFair }: { onBack: () => void; onFair: () 
         Space to spin · reels lock left to right · every outcome is HMAC-SHA256 verifiable
       </p>
       <p className="mt-1 text-center text-[9.5px] text-slate-700">
-        Characters are fictional · 18+ · Play responsibly
+        Characters are fictional · 25+ · Play responsibly
       </p>
       <span className="sr-only">Max win UGX {money(potential)}</span>
     </GameShell>

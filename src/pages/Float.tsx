@@ -282,7 +282,7 @@ export function Float({ onBack, onDeposit }: { onBack: () => void; onDeposit: ()
       <p className="mt-3 text-center text-[10px] leading-relaxed text-slate-600">
         Float is credit, not cash. It cannot be withdrawn, and it is repayable from your gaming
         balance. Borrowing to keep playing is how a bad day becomes a worse one — if you are
-        borrowing to chase a loss, stop and talk to support. 18+.
+        borrowing to chase a loss, stop and talk to support. 25+.
       </p>
     </div>
   )

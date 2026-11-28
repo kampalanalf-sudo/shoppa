@@ -627,7 +627,8 @@ export function ChatDock({ onOpenRoom }: { onOpenRoom?: () => void } = {}) {
 export function Footer({
   onSupport,
   onPrivacy,
-}: { onSupport?: () => void; onPrivacy?: () => void } = {}) {
+  onResponsible,
+}: { onSupport?: () => void; onPrivacy?: () => void; onResponsible?: () => void } = {}) {
   // Every support link points at the agents. They previously rendered as plain
   // buttons that did nothing, which on a betting site is worse than not offering
   // them: "Contact Us" that ignores a click reads as a company with nobody home.
@@ -640,8 +641,13 @@ export function Footer({
   const TO_SUPPORT = new Set(['Help Center', 'Live Chat', 'Responsible Gaming', 'Self Exclusion', 'Contact Us'])
   // The privacy page is real, so the link must be: it is the disclosure behind the
   // session records, and a legal link that does nothing undercuts the disclosure.
+  // "Responsible Gaming" and "Self Exclusion" now go to the real controls rather
+  // than to the support agents. Sending someone who wants to set a limit to a chat
+  // window is a way of not having a limit.
+  const TO_RESPONSIBLE = new Set(['Responsible Gaming', 'Self Exclusion'])
   const onItem = (item: string) => {
     if (item === 'Privacy Policy') return onPrivacy
+    if (TO_RESPONSIBLE.has(item) && onResponsible) return onResponsible
     if (TO_SUPPORT.has(item) && onSupport) return onSupport
     return undefined
   }
@@ -663,7 +669,7 @@ export function Footer({
               ))}
             </div>
             <div className="mt-4 flex items-center gap-2 text-[11px] text-slate-500">
-              <IconShield size={14} className="text-emerald-400" /> Audited RNG · 18+ only
+              <IconShield size={14} className="text-emerald-400" /> Audited RNG · 25+ only
             </div>
           </div>
           {cols.map((c) => (
@@ -687,7 +693,7 @@ export function Footer({
         </div>
         <div className="divider my-8" />
         <div className="flex flex-col items-start justify-between gap-3 text-[11.5px] text-slate-600 sm:flex-row sm:items-center">
-          <p>© 2026 FloatBet Gaming. 18+ · Play responsibly. Balances are in UGX and cash out to mobile money.</p>
+          <p>© 2026 FloatBet Gaming. 25+ · Play responsibly. Balances are in UGX and cash out to mobile money.</p>
           <p className="flex items-center gap-2">
             <span className="num">{shortHash('a91f3c7d2e')}</span> · v1.4.2
           </p>
@@ -856,7 +862,16 @@ export function BetFeed({ limit = 8 }: { limit?: number }) {
           <img src={GAMES.find((g) => g.id === b.game)?.art} alt="" className="h-7 w-7 rounded-md object-cover" />
           <div className="min-w-0 flex-1">
             <p className="truncate text-[11.5px] font-semibold text-slate-200">{b.gameName}</p>
-            <p className="truncate text-[10px] text-slate-500">{b.detail}</p>
+            <p className="truncate text-[10px] text-slate-500">
+              {b.detail}
+              {/*
+                A capped win is shown, not hidden. The multiplier above is what
+                the player actually rolled; this says why the money is less than
+                that implies. Silently paying less than the board animates is the
+                one thing a betting site must never do.
+              */}
+              {b.capped && <span className="ml-1 font-bold text-amber-400/90">· capped</span>}
+            </p>
           </div>
           <div className="text-right">
             <p className={`num text-[11.5px] font-bold ${b.won ? 'text-neon-lime' : 'text-slate-500'}`}>{mult(b.multiplier)}</p>

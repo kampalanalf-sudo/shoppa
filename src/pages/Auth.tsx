@@ -47,7 +47,7 @@ export function Auth({ onDone }: { onDone?: () => void }) {
     const d = new Date(dob)
     if (Number.isNaN(d.getTime())) return false
     const age = (Date.now() - d.getTime()) / (365.25 * 24 * 3600 * 1000)
-    return age >= 18 && age < 120
+    return age >= 25 && age < 120
   })()
 
   const usernameOk = /^[a-zA-Z0-9_]{3,18}$/.test(username)
@@ -248,7 +248,7 @@ export function Auth({ onDone }: { onDone?: () => void }) {
               className="field"
             />
             {dob && !ageOk && (
-              <p className="mt-1 text-[10.5px] text-rose-300">You must be 18 or older to play.</p>
+              <p className="mt-1 text-[10.5px] text-rose-300">Gambling in Uganda is for people aged 25 and over.</p>
             )}
           </div>
         )}

@@ -49,6 +49,12 @@ export type PlayerProfile = {
   phone: string | null
   phone_verified: boolean
   age_confirmed: boolean
+  /**
+   * The date the age gate actually reads. `age_confirmed` is a self-declaration;
+   * this is evidence, and `player_age_ok()` refuses outright when it puts the
+   * player under 25. Null means "not provided" — not "old enough".
+   */
+  date_of_birth: string | null
   suspended: boolean
   /** Admin-only pages. The API re-checks this server-side on every call. */
   is_admin: boolean
@@ -71,7 +77,7 @@ type AuthState = {
   user: User | null
   profile: PlayerProfile | null
   wallet: Wallet | null
-  /** true when the player is mid-onboarding (needs a username or 18+ confirmation) */
+  /** true when the player is mid-onboarding (needs a username or 25+ confirmation) */
   needsOnboarding: boolean
   signUpEmail: (email: string, password: string, username: string, dob: string, referralCode?: string) => Promise<void>
   signInEmail: (email: string, password: string) => Promise<void>
@@ -94,7 +100,11 @@ type AuthState = {
   referralRefresh: number
   signOut: () => Promise<void>
   refreshWallet: () => Promise<void>
-  updateProfile: (patch: Partial<Pick<PlayerProfile, 'username' | 'display_name' | 'phone' | 'age_confirmed'>>) => Promise<void>
+  updateProfile: (
+    patch: Partial<
+      Pick<PlayerProfile, 'username' | 'display_name' | 'phone' | 'age_confirmed' | 'date_of_birth'>
+    >,
+  ) => Promise<void>
   /** Request an OTP to the given phone number. */
   startPhoneVerification: (phone: string) => Promise<void>
   /** Confirm the OTP; marks the profile phone_verified. */
@@ -433,7 +443,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [session?.user])
 
   const updateProfile = useCallback(
-    async (patch: Partial<Pick<PlayerProfile, 'username' | 'display_name' | 'phone' | 'age_confirmed'>>) => {
+    async (
+      patch: Partial<
+        Pick<PlayerProfile, 'username' | 'display_name' | 'phone' | 'age_confirmed' | 'date_of_birth'>
+      >,
+    ) => {
       if (!supabase || !session?.user) throw new Error('Please sign in again.')
       const { data, error } = await supabase
         .from('profiles')

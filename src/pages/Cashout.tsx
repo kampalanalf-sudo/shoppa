@@ -150,7 +150,7 @@ export function Cashout({ onBack }: { onBack: () => void }) {
     }
   }
 
-  // Only the 18+ confirmation is a gate now. The account-age wait and the phone
+  // Only the 25+ confirmation is a gate now. The account-age wait and the phone
   // verification were removed at the owner's request, so telling a player to
   // verify their phone here would send them to a screen that no longer unblocks
   // anything.

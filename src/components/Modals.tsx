@@ -209,7 +209,7 @@ export function WalletModal({ forceOpen }: { forceOpen?: boolean } = {}) {
       )}
 
       <p className="mt-3 text-center text-[10px] text-slate-600">
-        Balances change only when a payment is confirmed by the network. 18+ · Play responsibly.
+        Balances change only when a payment is confirmed by the network. 25+ · Play responsibly.
       </p>
     </Sheet>
   )

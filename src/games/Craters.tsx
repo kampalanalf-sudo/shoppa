@@ -444,7 +444,7 @@ export function Craters({ id, onBack, onFair }: Props) {
       </div>
 
       <p className="mt-2 text-center text-[9.5px] text-slate-600">
-        Space to spin · Drink responsibly · 18+ · Play within your means
+        Space to spin · Drink responsibly · 25+ · Play within your means
       </p>
     </GameShell>
   )

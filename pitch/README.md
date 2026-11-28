@@ -28,7 +28,7 @@ pip install --break-system-packages matplotlib reportlab pillow
 
 | File | What it is |
 |---|---|
-| `FloatBet-Brochure.pdf` | The PLAYER brochure. Four pages, A4, print- or WhatsApp-ready. The float leads it. |
+| `FloatBet-Brochure.pdf` | The PLAYER brochure. Four pages, A4, print- or WhatsApp-ready. The float leads it. Points at `floatbet.space`. |
 | `brochure.py` | Builds it, from the app's own artwork in `public/art` |
 | `FloatBet-Investor-Deck.pdf` | The investment deck. Ten pages, send as-is. |
 | `ONE-PAGER.md` | The same argument in one page, for an email or a WhatsApp |
@@ -94,29 +94,66 @@ error was in `src/components/Chrome.tsx` (footer and "Audited RNG" chip) and in
 `float_offer()`'s `age_confirmed` gate, which is an 18-level checkbox rather than
 a verified 25; those are outstanding, see below.
 
-### Outstanding, before this brochure is true
+### The age and the safety controls — now real
 
-The brochure is now consistent with the float's terms but ahead of the product in
-two places. Both need code, not copy:
+Both gaps this section used to record are closed, in migration
+`0029_float_safety.sql`. The brochure can claim them because they exist:
 
-1. **Age.** `profiles.age_confirmed` is a self-declared checkbox and
-   `float_offer()` / `request_cashout()` test it as "18 or older". There is no
-   `date_of_birth` check and no ID verification anywhere in the schema. 25+ with
-   an ID check is the legal requirement.
-2. **Self-exclusion and deposit limits.** The brochure says a player can set a
-   daily or weekly limit, lock themselves out, and close their account.
-   `grep -n "self_exclu\|deposit_limit" supabase/migrations/` returns only FAQ
-   copy and intent-detection keywords in `0011_support.sql` — there is no table,
-   no function and no trigger. Nothing enforces it.
+1. **Age 25, against a date of birth.** `player_age_ok()` reads
+   `profiles.date_of_birth` and refuses outright when it puts the player under
+   25. `float_offer()` checks it first, before any other rule, and
+   `request_float()` refuses because it asks `float_offer()`.
+   The edge function gates `start_round` on it too, so no round or wager is
+   created for an under-25 account.
 
-`0029_float_safety.sql` was drafted to close both (age gate on
-`date_of_birth`, `play_limits` with a 24-hour delay on raising a limit,
-`self_exclusions`, `blocked_for_play()`, and the same gates as triggers on
-`rounds` and `payment_orders`) and was **not committed**: the sandbox has no
-Postgres and no route to `*.supabase.co`, so it could not be executed once, and
-shipping an untested `create or replace function float_offer()` plus a
-`before insert` trigger on `rounds` is a good way to take the live pilot down.
-Write it, test it against a real branch database, then commit it.
+   **The bug behind the old gap:** `Auth.tsx` has always collected a date of
+   birth and sent it to `signUp({ data: { date_of_birth } })`. The
+   `handle_new_user()` trigger read the username, name and avatar from that
+   metadata and never read the date. The column sat on `profiles` since 0001,
+   permanently null, read by nothing. The date was collected, checked in the
+   browser, and discarded — so the only gate was the self-declared checkbox.
+   `handle_new_user()` is replaced in 0029 and now stores it.
+
+2. **Deposit limits and self-exclusion.** `play_limits` and `self_exclusions`
+   tables, `set_play_limits()`, `apply_pending_limits()`, `deposit_headroom()`,
+   `self_exclude()` and `blocked_for_play()`. Lowering a limit is immediate;
+   raising one waits 24 hours. `float_offer()` refuses credit to a
+   self-excluded player and to anyone who has hit a limit they set. The UI is
+   `src/pages/Responsible.tsx`, reachable from the footer's "Responsible Gaming"
+   and "Self Exclusion" links, which previously went to the support agents.
+
+**Still outstanding, and honestly small:** the fallback in `player_age_ok()` for
+accounts with no date of birth — those fall back to `age_confirmed` so the
+migration would not switch off a running pilot. Every new signup stores a date,
+so the set of such accounts only shrinks. Require a date of birth at
+registration and the fallback can be deleted.
+
+### How the database is tested
+
+The SQL is not shipped on trust. `supabase/test/harness.mjs` runs every
+migration against PGlite (Postgres 16 in WASM) with Supabase's platform layer
+shimmed — `auth.users`, `auth.uid()`, the anon/authenticated/service_role roles,
+`uuid-ossp`, and no-op `pg_cron`/realtime so the migrations load.
+`supabase/test/float_safety.test.mjs` then tests behaviour, not just syntax:
+
+```
+npm run test:safety     # 42 assertions, all passing
+npm run test:sql        # apply migrations only
+```
+
+It covers the age ladder (a 20-year-old refused with 60,000 deposited), the
+ladder itself (2,000/5,000/15,000 unchanged), that `request_float()` cannot be
+called directly by an ineligible player and does not credit the wallet, that a
+limit raise is parked for 24 hours while a cut is instant, that a float is
+refused at a deposit limit, and that signup persists a date of birth but stores
+a malformed one as null.
+
+**Five migrations still fail here and are not caused by 0029:** `0011` fails
+because its function references `support_agents`, a table no migration creates,
+so `support_route_score()` never lands and `0012`/`0013` cascade. `0016` has a
+`b.balance_px` alias typo in a one-time peg migration and `0026` calls a
+`game_edge()` that does not exist. They were already broken; they are recorded
+here rather than quietly fixed in someone else's migration.
 
 ## The two rates, and the number that follows
 

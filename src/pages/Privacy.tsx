@@ -122,7 +122,7 @@ export function Privacy({ onBack }: { onBack: () => void }) {
       </div>
 
       <p className="mt-4 text-center text-[9.5px] leading-relaxed text-slate-600">
-        Last updated 14 November 2026 · FloatBet Gaming · 18+
+        Last updated 14 November 2026 · FloatBet Gaming · 25+
       </p>
     </div>
   )
