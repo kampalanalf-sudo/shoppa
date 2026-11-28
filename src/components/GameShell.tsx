@@ -48,9 +48,15 @@ export function GameShell({ game, onBack, children, aside, footer, onFair, mobil
        *
        * While a float is outstanding a winning multiplier pays a fraction of face
        * value. The odds chips beside this still show the table's own figures, so
-       * without this strip a player would read 99% and be paid 65% with nothing
-       * on screen to explain it. It sits above the board rather than in a footer
-       * because it changes what every number on the page is worth.
+       * without this strip a player would read the paytable's RTP and be paid 65%
+       * with nothing on screen to explain it. It sits above the board rather than
+       * in a footer because it changes what every number on the page is worth.
+       *
+       * The rate to "restore" is deliberately NOT written as 99%. The normal-play
+       * return is a commercial setting too (80% today), and a strip that promised
+       * 99% would be telling the player something false on the way to telling them
+       * something true. It says the game's ordinary rate is restored, and the
+       * published figure is on the RTP chip above and in the fairness panel.
        */}
       {mode === 'real' && payoutRate < 1 && (
         <div className="mb-3 flex items-start gap-2 rounded-xl border border-amber-400/30 bg-amber-400/[0.07] px-3 py-2">
@@ -60,7 +66,8 @@ export function GameShell({ game, onBack, children, aside, footer, onFair, mobil
             You have an outstanding float, so winnings pay {Math.round(payoutRate * 100)}% of the
             multiplier you see until it is repaid ({Math.round(payoutRate * 100)}% of a 2.00× win is{' '}
             {(2 * payoutRate).toFixed(2)}×). Stakes, losses and the float's own fees are unchanged.
-            Repay on the <b className="font-semibold text-amber-200">Float</b> page to restore 99%.
+            Repay on the <b className="font-semibold text-amber-200">Float</b> page to return to
+            this game's normal rate.
           </p>
         </div>
       )}

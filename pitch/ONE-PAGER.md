@@ -1,6 +1,6 @@
 # FloatBet — what it costs to get off the ground
 
-**Short answer: UGX 380 million.**
+**Short answer: UGX 385 million.**
 
 Not because the software costs that — the software is built and live. It is
 because a gambling licence in Uganda requires proof of UGX 250m in paid-up
@@ -9,48 +9,52 @@ capital, and because winners have to be paid on the day they win.
 |  | UGX | Why it is that number |
 |---|---|---|
 | Regulatory capital | **300m** | UGX 25m application + UGX 25m annual licence + **UGX 250m paid-up capital** the NLGRB verifies with your bank |
-| Payout float | **10m** | Cash held at the PSP so withdrawals are instant. Sized to the worst 7-day run at 300 players, rounded up |
+| Payout float | **15m** | Cash held at the PSP so withdrawals are instant — about a week of staked money, liquid |
 | Operating runway | **40m** | Six months: small team, infrastructure, PSP integration, acquisition at UGX 20k+ deposits |
 | Contingency | **30m** | One bad payout month, or a licence that takes longer than the plan |
-| **Total** | **380m** | All of it is cash held or working capital — none of it is spend on building software |
+| **Total** | **385m** | All of it is cash held or working capital — none of it is spend on building software |
 
 ---
 
-## The part that decides whether it works
+## The two rates, and why they are what they are
 
-At a 99% RTP the house keeps 1% of what is staked. Across arcade games, slots
-and a 4%-margin sportsbook the blended figure in the live database is **97.87%
-RTP — a 2.13% hold**. Uganda then takes 30% of gross gaming revenue (from 1 July
-2026, per the Lotteries & Gaming (Amendment) Act 2026).
+The arcade returns **80%** to players on ordinary play and **65%** while a player
+has a float outstanding. Both are disclosed: on the game screen, in the rules, and
+in the fairness panel. The paytables behind them are 96–99%, so this is a
+deliberate commercial decision, not a technical accident, and a reader should
+treat it as the first thing to push back on.
+
+It is also the difference between a business and a hole. At 99% the operator keeps
+1% of turnover; after Uganda's 30% gross gaming revenue tax, mobile-money
+collections and a flat payout fee, a million shillings staked *loses* money. At
+80% it keeps this:
 
 | Per UGX 1,000,000 staked | UGX |
 |---|---|
-| House win | +21,250 |
-| 30% gaming tax | −6,375 |
+| House win | +140,650 |
+| 30% gaming tax | −42,195 |
 | Payment fees (2.5% collection + UGX 1,500 per payout, 1.6 withdrawals per deposit) | −15,533 |
-| Referral rewards (2% of house profit) | −425 |
-| **Left over** | **−1,083** |
+| Referral rewards (2% of house profit) | −2,813 |
+| **Left over** | **+80,109** |
 
-**The margin is thinner than the transaction costs.** Every million staked loses
-the operator about UGX 1,083, and that is the central fact of this business.
-
-One thing towers over everything else: **the payout fee is a flat cost per
-withdrawal**. It is nothing on a large ticket and fatal on a small one. The
-break-even deposit — the point at which the house margin on a deposit covers the
-cost of taking it in and paying it back out — is **UGX 128,120**. Below that, every
-player is a loss no matter how many of them there are. The three commercial
-priorities follow directly: negotiate **percentage payout pricing**, acquire
-**deposits above UGX 20,000**, and raise **recycling above 3×**.
+Blended across arcade play, slots at 96.25% and a 4%-margin sportsbook, that is
+**85.93% RTP — a 14.07% hold**, and
+9.85% after the gaming tax. The break-even return rate is
+**98%**: below that, payment fees outrun the margin. That single number governs
+the business more than any other, which is why it is the one chart we would talk
+through first.
 
 ---
 
 ## What is already built (so the money is not for development)
 
-14 games, all settled **server-side** against verifiable seeds. A sportsbook on a
-live odds feed with a 4% margin. Mobile-money deposits and payouts. A float-credit
-product with a 6% daily levy. Referrals. Support. An admin console that reconciles
-the ledger to the wallet and shouts when it does not. Deployed, tested, in
-production.
+14 games, all settled **server-side** against verifiable seeds, each with its
+return rate stored in the database rather than buried in the paytable. A sportsbook
+on a live odds feed with a 4% margin. Mobile-money deposits and payouts. A
+float-credit product with a 6% daily levy — and a 65% session rate while it is
+outstanding, applied as a multiplier scale so it lands exactly, per game. Referrals.
+Support. An admin console that reconciles the ledger to the wallet and shouts when
+it does not. Deployed, tested, in production.
 
 ---
 
@@ -67,40 +71,41 @@ board animates; a capped round is labelled capped on their screen and in the
 ledger. Paying less than the board shows, silently, would be the one thing this
 product must never do.
 
-| At 300 players | Uncapped | 50× cap |
+| At 300 players, 180 simulated days | Uncapped | 50× cap |
 |---|---|---|
-| Largest single payout | UGX 342,539 | UGX 107,256 |
-| Worst day | −UGX 383,368 | −UGX 252,911 |
-| Realised margin | 4.7% | 5.0% |
+| Largest single payout | UGX 342,539 | UGX 104,150 |
+| Worst day | −UGX 47,977 | +UGX 105,650 |
+| Median day's profit | UGX 310,419 | UGX 310,850 |
 
-Capping is more profitable and a worse product for a jackpot hunter. We took
-that trade deliberately and review it quarterly.
+Capping does not change the average — the house edge already saw to that — but it
+cuts the tail, and the tail is what empties a young operator's float. With the cap
+there is not a single losing day in 180; without it there is one, and it costs more
+than a week's margin. It is also a worse product for a player chasing a jackpot, and
+we took that trade deliberately.
 
 ---
 
 ## Six-month projection
 
 Turnover is built from the bottom — players × deposits per month × deposit size
-× 3× recycling — not from a guess at taps per session.
+× 3× recycling — not from a guess at taps per session. Gaming tax, payment fees
+and referrals are all charged.
 
 | Scenario | Players | Deposit/mo | Turnover (6mo) | GGR | Payment cost | Net |
 |---|---|---|---|---|---|---|
-| Pilot | 60 | UGX 10,000 | UGX 21.6m | UGX 1.4m | UGX 1.9m | −UGX 982k |
-| Growth | 300 | UGX 20,000 | UGX 270.0m | UGX 12.6m | UGX 13.1m | −UGX 4.5m |
-| Growth, 50× cap | 300 | UGX 20,000 | UGX 270.0m | UGX 13.5m | UGX 13.1m | −UGX 3.8m |
-| Scale (24mo) | 1,200 | UGX 25,000 | UGX 1.62bn | UGX 76.7m | UGX 65.3m | −UGX 13.2m |
+| Pilot | 60 | UGX 10,000 | UGX 21.6m | UGX 3.0m | UGX 1.9m | +UGX 158k |
+| Growth | 300 | UGX 20,000 | UGX 270.0m | UGX 38.0m | UGX 13.1m | +UGX 12.8m |
+| Scale (24mo) | 1,200 | UGX 25,000 | UGX 1.62bn | UGX 227.9m | UGX 65.3m | +UGX 89.6m |
 
-**Every one of them loses money at today's PSP prices, and that is the honest
-position.** The loss is almost entirely the flat withdrawal fee. It is not a
-prediction that the business cannot work — it is a statement of what has to be
-true before it does, and every one of those things is a negotiation or a
-measurement, not a hope.
+The pilot clears its costs with **60 players**. That is the claim worth testing:
+the unit economics are positive before there is a business to grow, so every
+additional player is margin rather than a step toward profitability.
 
 ---
 
 ## The ask
 
-**UGX 380m**, structured as partnership investment. None of it is development
+**UGX 385m**, structured as partnership investment. None of it is development
 spend: UGX 250m is the regulator's paid-up capital requirement and stays in the
 company's bank account, verifiable at any time. What the partnership adds beyond
 money: a Ugandan entity able to hold the licence, a banking relationship, and the
@@ -109,10 +114,10 @@ patience for a low-margin business to compound.
 The equity split is a separate conversation. We would rather price it off a paid
 pilot's real numbers than invent a valuation before the first paying player.
 
-Three things we are explicitly *not* claiming: that a 2% hold is easy money,
-that a PSP will definitely quote percentage payout pricing, or that the 2026 tax
-regime will not get worse. If the 30% rate rises again, this model breaks and we
-would say so before you found out.
+Four things we are explicitly *not* claiming: that an 80% return will hold players
+used to 96%, that mobile-money fees will fall, that deposits will grow faster than
+moderately, or that the 2026 tax regime will not get worse. If the 30% rate rises
+again, this model breaks and we would say so before you found out.
 
 ---
 

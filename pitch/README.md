@@ -42,29 +42,39 @@ pip install --break-system-packages matplotlib reportlab pillow
 Anyone reading this should push on these before anything else, because the whole
 deck moves with them:
 
-1. **Recycling — 3× per deposit.** How many times a deposited shilling is staked
+1. **The 80% return.** Whether players stay at 80% when the paytables advertise
+   96–99% is the single biggest unknown in this document and the one the pilot
+   measures. If retention collapses, nothing else here matters.
+2. **Recycling — 3× per deposit.** How many times a deposited shilling is staked
    before it leaves. At 2× the business is close to unviable; at 5× it is
    comfortable. This is measurable from `rounds` and `payment_orders` after a
    month of real play, and should be replaced with the measured figure.
-2. **The flat UGX 1,000 payout fee.** Published Ugandan PSP rates range from a
+3. **The flat UGX 1,500 payout fee.** Published Ugandan PSP rates range from a
    flat fee to 0.1–0.3% of payout. At a percentage the entire economics change
    (`payments.mjs` shows both). Get a quote in writing before quoting this deck.
 
-## The two numbers the whole deck rests on
+## The two rates, and the number that follows
 
-**UGX 1,083.** What one million shillings staked loses, at the PSP prices we can
-see today. House win 21,250 → 30% GGR tax −6,375 → 15,533 in payment fees →
-425 in referrals. Every scenario in the deck is negative for this one reason.
+**80%** is what the arcade returns on ordinary play. **65%** is what it returns
+while a player has a float outstanding (`gaming_settings.float_session_rtp`,
+migration 0026, applied as a multiplier scale so it lands exactly per game). Both
+are disclosed to the player on the game screen, in the rules and in the fairness
+panel.
 
-**UGX 128,120.** The deposit at which a player stops being a loss. The withdrawal
-fee is flat, so it does not shrink with the ticket; below this line the fee eats
-the entire house margin on the deposit. At 0.3% of payouts instead of a flat fee,
-it collapses to nothing and the business works at ordinary Ugandan ticket sizes.
+Neither is a technical property of the paytables — those are 96–99%. They are
+commercial decisions, and this directory should be read as an argument about them
+rather than a description of them.
 
-Those two numbers are why the ask is what it is and why the first commercial task
-is a PSP negotiation, not a marketing plan.
+**UGX 80,109.** What one million shillings staked keeps at that blended rate, after
+the 30% GGR tax, mobile-money fees and referrals. At the old 99% arcade rate the
+same million *lost* UGX 1,083, and the entire deck was an argument that a 1% hold
+could not survive Uganda's cost structure. That argument is now settled the other
+way, by charging more.
 
-## Where the external figures come from
+**98% is the break-even return rate.** Above it, payment fees outrun the margin.
+The `breakeven.png` chart is that line, and it is the page to argue with first.
+
+## Where the external figures come from## Where the external figures come from
 
 - **Licence and capital:** NLGRB / Lotteries and Gaming (Fees) Regulations 2024 —
   UGX 25m application, UGX 25m annual for national operators, UGX 250m minimum

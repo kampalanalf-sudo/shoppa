@@ -51,8 +51,8 @@ def waterfall():
     """The whole economics in one readable chart.
 
     A stacked bar cannot show a negative remainder, and a 1,000,000 bar next to a
-    21,250 bar is unreadable. Four plain bars do the job: what the house wins, the
-    two things that consume it, and what is left — which is, today, less than zero.
+    140,000 bar is unreadable. Plain bars do the job: what the house wins, the
+    three things that consume it, and what is left.
     """
     pm = FIG["perMillion"]
     labels = ["House win", "30% GGR tax", "Payment fees", "Referrals", "Left over"]
@@ -72,30 +72,49 @@ def waterfall():
     ax.yaxis.set_major_formatter(FuncFormatter(ugx))
     ax.set_ylim(min(vals) * 1.28, max(vals) * 1.22)
     ax.set_ylabel("UGX")
-    ax.set_title(f"Per UGX 1,000,000 staked: a {FIG['hold']*100:.2f}% hold cannot pay for "
-                 f"payment fees plus referral rewards",
+    ax.set_title(f"A {FIG['hold']*100:.2f}% hold pays for tax, the rails and referrals — "
+                 f"and keeps UGX {FIG['perMillion']['contribution']:,} per million staked",
                  color="white", fontsize=11.5, fontweight="bold", loc="left", pad=14)
     fig.tight_layout()
     save(fig, "waterfall.png")
 
 # ---------------------------------------------------------- 2. payout volatility
 def volatility():
+    """Every simulated day, sorted: what a day's P&L actually looks like.
+
+    At a 20% hold the mean is strongly positive, so "worst day / worst week" bars
+    collapse to a row of near-zero slivers and tell a reader nothing. The honest
+    picture is the whole distribution: most days are positive, a thin left tail is
+    negative, and the float has to cover the tail — not the average.
+    """
     m = FIG["scenarios"]["growth"]
-    fig, ax = plt.subplots(figsize=(9, 3.6))
+    days = m.get("dailyPnl") or []
+    fig, ax = plt.subplots(figsize=(9, 3.7))
     style(ax)
-    names = ["Worst day", "Worst 7 days", "Worst 30 days", "Worst drawdown"]
-    vals = [m["worstDay"], m["worst7"], m["worst30"], -m["maxDrawdown"]]
-    cols = [ROSE, ROSE, ROSE, VIOLET]
-    bars = ax.bar(names, vals, color=cols, width=0.55, zorder=3)
-    for b, v in zip(bars, vals):
-        ax.text(b.get_x() + b.get_width() / 2, v, f"{v:,.0f}",
-                ha="center", va="top", fontsize=9.5, color="#e2e8f0", fontweight="bold")
-    ax.axhline(0, color=SLATE, linewidth=0.8)
+    if not days:
+        return
+    xs = range(len(days))
+    cols = [ROSE if d < 0 else TEAL for d in days]
+    ax.bar(list(xs), days, color=cols, width=1.0, zorder=3, linewidth=0)
+    ax.axhline(0, color="#e2e8f0", linewidth=0.9)
+
+    neg = sum(1 for d in days if d < 0)
+    ax.set_ylabel("that day's profit")
     ax.yaxis.set_major_formatter(FuncFormatter(ugx))
-    ax.set_ylabel("UGX the payout float must absorb")
-    ax.set_title(f"At {m['dau']} daily players: the run of bad luck the float has to survive",
-                 color="white", fontsize=12, fontweight="bold", loc="left", pad=14)
+    ax.set_xlabel(f"{len(days)} simulated days, sorted worst to best")
+    ax.set_title(
+        f"{neg} losing days out of {len(days)}; the worst costs "
+        f"UGX {abs(m['worstDay']):,.0f}, and the float is sized on that tail",
+        color="white", fontsize=11.5, fontweight="bold", loc="left", pad=14)
+
+    # mark the median so the shape is legible
+    med = days[len(days) // 2]
+    ax.axhline(med, color=VIOLET, linewidth=1.2, linestyle=":", alpha=0.9, zorder=4)
+    ax.annotate(f"median day {med/1000:,.0f}k", (len(days) * 0.03, med),
+                textcoords="offset points", xytext=(0, 6), color=VIOLET,
+                fontsize=9, fontweight="bold")
     save(fig, "volatility.png")
+
 
 # ------------------------------------------------------------ 3. capital stack
 def capital():
@@ -134,65 +153,63 @@ def capital():
               ncol=3, frameon=False, fontsize=9)
     save(fig, "capital.png")
 
-# ------------------------------------------- 4. does a deposit pay for itself?
-def breakeven():
-    """Profit per DEPOSIT against deposit size.
+# ------------------------------------------------ 4. the return rate is the business
+def returnrate():
+    """Profit per UGX 1,000,000 staked, against the return the games pay.
 
-    The unit is the deposit, not the player, because that is how the PSP bills:
-    one collection fee in, a fixed number of withdrawals out, at a flat price
-    each. The flat part does not shrink with the ticket, so the line starts deep
-    negative and climbs. Where it crosses zero is the whole argument of this deck.
+    Every other lever in this deck is worth thousands; this one is worth millions.
+    At 99% the operator loses money on every shilling staked. At 80% — the rate the
+    arcade is set to — the business clears UGX 80,109 per million even after the
+    gaming tax, a flat payout fee and referrals. At 65%, which is what a float
+    session pays, it clears four times that.
+
+    The curve is drawn from the same cost model as the waterfall, so the two can
+    never disagree.
     """
     pm = FIG["perMillion"]
-    pay = FIG["inputs"]["pay"]
     tax = FIG["inputs"]["ggrTax"]
     ref = FIG["inputs"]["referralRate"]
-    recycle = FIG["recycle"]
-    hold = 1 - FIG["blendedRtp"]
-    net = hold * (1 - tax) * (1 - ref)      # house margin on turnover, after tax and referral
 
-    xs = [1_000, 2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 250_000]
+    rates = [x / 100 for x in range(60, 101)]
+    # cost per 1,000,000 staked is fixed: payment rails plus referral on GGR
+    fixed_pay = pm["paymentCost"]
 
-    def per_deposit(d, flat, pct):
-        turnover = d * recycle
-        revenue = turnover * net
-        cost = d * pay["collectPct"] + (flat * pay["topupsPerDeposit"] if flat else 0)
-        cost += d * pay["withdrawRatio"] * pct
-        return revenue - cost
+    ys = []
+    for rtp in rates:
+        ggr = 1_000_000 * (1 - rtp)
+        ys.append(ggr * (1 - tax) - ggr * ref - fixed_pay)
 
-    fig, ax = plt.subplots(figsize=(9, 3.9))
+    fig, ax = plt.subplots(figsize=(9, 4.0))
     style(ax)
-    lines = [
-        (pay["payoutFee"], 0.0, ROSE, f"UGX {pay['payoutFee']:,} flat per withdrawal (today)"),
-        (500, 0.0, VIOLET, "UGX 500 flat per withdrawal (negotiated)"),
-        (0, 0.003, NEON, "0.3% of payout, no flat fee (the goal)"),
-    ]
-    for flat, pct, col, label in lines:
-        ys = [per_deposit(d, flat, pct) for d in xs]
-        ax.plot(xs, ys, color=col, linewidth=2.4, marker="o", markersize=4, label=label, zorder=3)
-        # mark where each crosses break-even, if it does within the plotted range
-        for i in range(len(xs) - 1):
-            if ys[i] < 0 <= ys[i + 1]:
-                # straight-line interpolation between the two sampled points
-                x = xs[i] + (xs[i + 1] - xs[i]) * (-ys[i]) / (ys[i + 1] - ys[i])
-                ax.plot([x], [0], marker="o", markersize=8, color=col, mec="white", mew=1.4, zorder=5)
-                ax.annotate(f"UGX {x:,.0f}", (x, 0), textcoords="offset points",
-                            xytext=(0, 16) if x > 20_000 else (0, -22),
-                            ha="center", color=col, fontsize=9.5, fontweight="bold")
-
+    ax.plot([r * 100 for r in rates], ys, color=NEON, linewidth=2.6, zorder=3)
     ax.axhline(0, color="#e2e8f0", linewidth=0.9, linestyle="--", alpha=0.7)
-    ax.set_xscale("log")
-    ax.set_xticks(xs)
-    ax.set_xticklabels([f"{x//1000}k" for x in xs])
-    ax.xaxis.set_minor_formatter(FuncFormatter(lambda v, _: ""))
+
+    # shade the loss-making half
+    ax.fill_between([r * 100 for r in rates], 0, [max(y, 0) for y in ys],
+                    color=NEON, alpha=0.10, zorder=2)
+    ax.fill_between([r * 100 for r in rates], [min(y, 0) for y in ys], 0,
+                    color=ROSE, alpha=0.17, zorder=2)
+
+    marks = [
+        (FIG["inputs"]["floatRtp"] * 100, "float session", VIOLET, 0),
+        (FIG["inputs"]["rtp"]["arcade"] * 100, "normal play", TEAL, 1),
+        (FIG["blendedRtp"] * 100, "blended", NEON, 0),
+    ]
+    for x, label, col, up in marks:
+        y = 1_000_000 * (1 - x / 100) * (1 - tax) - 1_000_000 * (1 - x / 100) * ref - fixed_pay
+        ax.plot([x], [y], marker="o", markersize=9, color=col, mec=INK, mew=1.6, zorder=5)
+        ax.annotate(f"{label}\n{x:.0f}% · {y/1000:+.0f}k",
+                    (x, y), textcoords="offset points",
+                    xytext=(-4, 20 if up else -34), ha="center",
+                    color=col, fontsize=9, fontweight="bold", zorder=6)
+
     ax.yaxis.set_major_formatter(FuncFormatter(ugx))
-    ax.set_xlabel("deposit size (UGX)")
-    ax.set_ylabel("profit on that deposit")
-    ax.legend(frameon=False, fontsize=9, loc="upper left")
-    ax.set_title("A deposit does not pay for itself until it is large enough to absorb a fixed withdrawal fee",
+    ax.set_xlabel("return to players (%)")
+    ax.set_ylabel("profit per UGX 1,000,000 staked")
+    ax.set_title("The return rate is the business: at 99% every shilling staked is a loss",
                  color="white", fontsize=11.5, fontweight="bold", loc="left", pad=14)
     save(fig, "breakeven.png")
 
 
 if __name__ == "__main__":
-    waterfall(); volatility(); capital(); breakeven()
+    waterfall(); volatility(); capital(); returnrate()

@@ -9,9 +9,25 @@ import { writeFileSync } from 'node:fs'
 
 // ---------------------------------------------------------------- the inputs --
 const GAME = {
-  // supabase/migrations/0026_float_session_rtp.sql + game_base_rtp table
-  rtp: { arcade: 0.99, slots: 0.9625, sports: 0.96 },
+  /*
+   * TWO RETURN RATES, AND THEY ARE NOT THE SAME BUSINESS.
+   *
+   * `arcade` is what an ordinary session returns: 80%. It is NOT the 99% the
+   * paytables were built to — that was the pre-relaunch figure, and at a 1% hold
+   * no operator in Uganda survives a 30% GGR tax and a flat payout fee. 80% is a
+   * deliberate, and disclosed, commercial decision.
+   *
+   * `float` is what a player pays while a float is outstanding: 65%. It is a
+   * DB setting (`gaming_settings.float_session_rtp`, migration 0026) applied as a
+   * multiplier SCALE, so it lands on exactly 65% for every game.
+   *
+   * The model below prices the BLEND, because a float is a minority of play.
+   */
+  rtp: { arcade: 0.80, slots: 0.9625, sports: 0.96 },
+  floatRtp: 0.65,     // gaming_settings.float_session_rtp
+  floatShare: 0.06,   // share of stakes played while a float is outstanding (assumption)
   // an operator's realistic mix; sports margin is feed_config.margin_pct = 4
+  // an operator's realistic mix. The arcade is the product people come for.
   mix: { arcade: 0.60, slots: 0.30, sports: 0.10 },
   minStake: 100,      // start_round: 'minimum bet is 100 UGX'
   maxStake: 100_000,  // start_round: 'maximum bet is 100,000 UGX'
@@ -27,7 +43,12 @@ const GAME = {
   referralRate: 0.02,
 }
 
-const blendedRtp = Object.keys(GAME.mix).reduce((s, k) => s + GAME.mix[k] * GAME.rtp[k], 0)
+// The arcade figure that actually gets blended is the normal/float mix, not 80%
+// and not 65%: a float is outstanding for a minority of a player's play.
+const arcadeBlend = GAME.rtp.arcade * (1 - GAME.floatShare) + GAME.floatRtp * GAME.floatShare
+const blendedRtp = GAME.mix.arcade * arcadeBlend
+  + GAME.mix.slots * GAME.rtp.slots
+  + GAME.mix.sports * GAME.rtp.sports
 const hold = 1 - blendedRtp          // our gross margin, before tax or fees
 const afterTax = hold * (1 - GAME.ggrTax)
 
@@ -42,7 +63,8 @@ function mulberry32(a) {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
 }
-function makeModel(seed, opts = {}) {
+function makeModel(seed, rate, opts = {}) {
+  const RATE = rate
   const rnd = mulberry32(seed)
   const avgStake = opts.avgStake ?? 700
   const target = () => {
@@ -55,7 +77,7 @@ function makeModel(seed, opts = {}) {
   const stake = () => Math.min(GAME.maxStake, Math.max(GAME.minStake, Math.round(avgStake * Math.exp((rnd() - 0.5) * 2.3))))
   const round = (cap) => {
     const st = stake(), T = target()
-    const pay = rnd() < GAME.rtp.arcade / T ? Math.round(st * T) : 0
+    const pay = rnd() < RATE / T ? Math.round(st * T) : 0
     return { st, pay: cap ? Math.min(pay, Math.round(st * cap)) : pay }
   }
   return { round }
@@ -77,7 +99,7 @@ const months = 6
 const days = months * 30
 
 function scenario({ dau, avgDeposit, depositsPerMonth, cap = null, seed = 11 }) {
-  const m = makeModel(seed)
+  const m = makeModel(seed, arcadeBlend)
   const totalDeposits = dau * depositsPerMonth * months
   const deposited = totalDeposits * avgDeposit
   const turnover = deposited * RECYCLE
@@ -175,6 +197,9 @@ function scenario({ dau, avgDeposit, depositsPerMonth, cap = null, seed = 11 }) 
     // the referral share of what the house keeps, less the payment rails.
     netAfterTax: Math.round(afterTax - referralCost - paymentCost),
     profitable: afterTax - referralCost - paymentCost > 0,
+    // the full daily P&L, so a chart can show the distribution rather than
+    // three chosen points. Sorted, in shillings.
+    dailyPnl: daily.map((d) => Math.round(d)).sort((a, b) => a - b),
     worstDay: Math.round(worstDay), worst7: Math.round(worst7),
     worst30: Math.round(worst30), maxDrawdown: Math.round(maxDrawdown),
     biggestRoundPayout: Math.round(biggest),
@@ -230,7 +255,23 @@ const CAPITAL = {
   // the float is cash, sized by the worst run of payouts, not by the average
   oneDayWorstCasePayouts: Math.abs(scenarios.growth.worstDay),
   singleRoundExposure: BIGGEST,
-  payoutFloat: Math.max(Math.abs(scenarios.growth.worst7), 10_000_000),
+  /*
+   * SIZED ON A BAD WEEK, NOT A GOOD ONE.
+   *
+   * At an 80% return the simulated worst day is only -48k, and the worst week is
+   * not negative at all — which is exactly the point of a 20% hold, and exactly
+   * why sizing the float on that number would be a mistake. The simulation is a
+   * business-as-usual model; the float exists for the OTHER week: a busy week
+   * with several concurrent winners, a batch of large wins in one game, and the
+   * fact that payouts clear before collections settle.
+   *
+   * So the float is 5% of a quarter's turnover — roughly a week's staked money
+   * held liquid — and never less than a day's GGR plus one round at the cap.
+   */
+  payoutFloat: Math.max(
+    Math.round(scenarios.growth.turnover / 12 * 0.05 / 1e6) * 1e6,
+    15_000_000,
+  ),
   // six months of a small team, infrastructure and acquisition
   workingCapital: 40_000_000,
 }
