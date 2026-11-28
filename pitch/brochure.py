@@ -263,7 +263,7 @@ for title, body in why:
     S.append(row)
 
 S += [Spacer(1, 4 * mm)]
-cta = Table([[Paragraph("Get your first float · floatbet.ug",
+cta = Table([[Paragraph("Get your first float · floatbet.space",
                         style("ctab", fontName=F_DISPLAY, fontSize=12.5, leading=15,
                               textColor=INK, alignment=TA_CENTER))]],
             colWidths=[CW], rowHeights=[13 * mm])
@@ -671,7 +671,7 @@ S += [Spacer(1, 6 * mm)]
 cta = Table([[Paragraph("PLAY ON OUR MONEY — UGX 2,000 FLOAT",
                         style("ctab", fontName=F_DISPLAY, fontSize=14.5, leading=18,
                               textColor=INK, alignment=TA_CENTER))],
-             [Paragraph("floatbet.ug", style("ctu", fontName=F_DISPLAY, fontSize=10.5,
+             [Paragraph("floatbet.space", style("ctu", fontName=F_DISPLAY, fontSize=10.5,
                                              leading=13, textColor=colors.HexColor("#2c3a12"),
                                              alignment=TA_CENTER))]],
             colWidths=[CW], rowHeights=[15 * mm, 6.5 * mm])
