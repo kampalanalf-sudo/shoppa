@@ -814,6 +814,44 @@ async function parkedAction(req: Request, admin: Admin): Promise<Response> {
   })
 }
 
+// ----------------------------------------------------------- float ledger ---
+
+/**
+ * Every float the house has lent: who, how much, when, and what is still out.
+ *
+ * The `floats` table has no client-readable policy at all — the browser cannot
+ * see it, which is why an operator had no way to answer "how much have we lent"
+ * without a SQL console. This is the read side of that, and it goes through
+ * `admin_float_ledger()` so the outstanding balance is computed by the same
+ * expression the cashout gate uses.
+ *
+ * There are two doors to this and both are locked. The edge function's
+ * `requireAdmin` runs on the service_role client, which is the only way to read
+ * the table anyway. `admin_float_ledger()` is also callable by `authenticated`
+ * so the console can read it without a deploy — and for that reason it checks
+ * `is_admin` itself and raises. Neither path trusts the caller.
+ */
+async function floats(url: URL): Promise<Response> {
+  const status = url.searchParams.get('status') || null
+  if (status !== null && !['active', 'settled', 'written_off'].includes(status)) {
+    return json({ error: 'status must be active, settled or written_off' }, 400)
+  }
+  // PostgREST-style pattern characters cannot enumerate anything here (the value
+  // is a bind parameter), but a stray % would silently match everyone, which is
+  // a confusing answer to a typo.
+  const search = (url.searchParams.get('q') || '').replace(/[%_*]/g, '').trim() || null
+  const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 200, 1), 500)
+
+  const { data, error } = await svc().rpc('admin_float_ledger', {
+    p_status: status,
+    p_search: search,
+    p_limit: limit,
+  })
+  if (error) return json({ error: 'could not load the float ledger' }, 502)
+
+  return json(data ?? { rows: [], totals: null })
+}
+
 // ---------------------------------------------------------------- router ---
 
 Deno.serve(async (req) => {
@@ -833,6 +871,7 @@ Deno.serve(async (req) => {
       if (op === 'lookup') return await lookup(url)
       if (op === 'players') return await players(url)
       if (op === 'sessions') return await sessions(url)
+      if (op === 'floats') return await floats(url)
       if (op === 'parked') return await parkedList(url)
       return json({ error: 'unknown operation' }, 400)
     }
