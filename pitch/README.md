@@ -157,12 +157,27 @@ just accepting it, is the next piece of work.
 | Repo | Live | Consequence |
 |---|---|---|
 | `0027_player_sessions.sql` | absent | session address recording is not deployed |
-| `0028_max_win_cap.sql` | absent | **the 50× cap is not enforced in production** |
+| `0028_max_win_cap.sql` | absent from history, **present in the schema** | see below |
 | — | `cashout_gates_remove_age_and_phone` | live cashout has no age or phone gate |
 
-The missing 50× cap is the one that matters commercially: the deck and every
-document since have assumed a 50× ceiling on wins, and the live database does
-not have it. That should be applied before the next real-money session.
+**Correction, and it matters.** I first reported that the 50× win cap was not
+enforced in production. That was wrong. 0028 is not in the migration *history*
+table, so `list_migrations` does not show it — but it was applied by another
+route and the schema has it: `payout_limits` exists with
+`max_win_multiple = 50`, `max_win_px()`, `max_win_multiple()` and
+`set_max_win_multiple()` all exist, and both live settle functions compute
+`v_cap := public.max_win_px(v_round.wager_px)`, clamp to it, and record
+`capped`. Verified live: the cap computes to 50,000 on a 1,000 stake and
+5,000,000 on the 100,000 maximum, and 0 of 41 settled rounds exceed it (largest
+payout so far: 1,504 on a 100 stake).
+
+The lesson is the general one: a migration missing from the history table is
+evidence that the history is incomplete, not evidence that the change is
+missing. Check `information_schema` and `pg_proc`, not the history listing.
+
+The remaining real drift is `0027` (session addresses) — that one does look
+genuinely undeployed, and it holds the privacy disclosure in
+`src/pages/Privacy.tsx` together.
 
 ### How the database is tested
 
