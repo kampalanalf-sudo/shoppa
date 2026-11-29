@@ -128,6 +128,42 @@ migration would not switch off a running pilot. Every new signup stores a date,
 so the set of such accounts only shrinks. Require a date of birth at
 registration and the fallback can be deleted.
 
+### Applied to production
+
+`0029_float_safety.sql` was applied to the live project (`dtroufrfavmjldtlprpn`,
+eu-west-1, Postgres 17) on 2026-11-14 via a Supabase migration, together with
+`verify0029`-style checks. Before it ran, the live `float_offer()` and
+`handle_new_user()` definitions were compared to this repo's 0023/0001
+baselines and matched exactly, so nothing written only on the server was
+overwritten. `supabase/rollback/0029_down.sql` restores both, captured from the
+live database rather than retyped from the repo.
+
+**The fallback earned its place on day one.** Of 19 live accounts, **zero** had
+a date of birth — the old trigger had been discarding it since launch. Had
+`player_age_ok()` required a date, applying this would have frozen every player
+on the site. Two accounts are blocked: `arenaprobe` and `cloudafara`, both
+`age_confirmed = false`, both with zero rounds and zero floats — accounts that
+never completed the age acknowledgement, so the gate is correct to stop them.
+The other 17 continue exactly as before.
+
+Every account still reports `age_verified: false`, which is the honest state:
+nobody on the platform has an evidenced date of birth yet. New signups now
+store one. Until the existing 17 add theirs, the age gate is still effectively
+the checkbox for them — which is why requiring a date of birth in the app, not
+just accepting it, is the next piece of work.
+
+**Drift found between the repo and production, unrelated to 0029:**
+
+| Repo | Live | Consequence |
+|---|---|---|
+| `0027_player_sessions.sql` | absent | session address recording is not deployed |
+| `0028_max_win_cap.sql` | absent | **the 50× cap is not enforced in production** |
+| — | `cashout_gates_remove_age_and_phone` | live cashout has no age or phone gate |
+
+The missing 50× cap is the one that matters commercially: the deck and every
+document since have assumed a 50× ceiling on wins, and the live database does
+not have it. That should be applied before the next real-money session.
+
 ### How the database is tested
 
 The SQL is not shipped on trust. `supabase/test/harness.mjs` runs every
