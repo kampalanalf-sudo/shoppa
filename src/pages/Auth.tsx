@@ -79,7 +79,7 @@ export function Auth({ onDone }: { onDone?: () => void }) {
     if (mode === 'signup') {
       if (!usernameOk) return setError('Pick a username: 3–18 letters, numbers or underscores.')
       if (!passwordOk) return setError('Use at least 8 characters for your password.')
-      if (!ageOk) return setError('You must be 18 or older to open an account.')
+      if (!ageOk) return setError('You must be 25 or older to open an account in Uganda.')
       void run(async () => {
         await signUpEmail(email, password, username, dob, refCode || undefined)
         setNotice('Check your inbox to verify your email, then sign in.')
@@ -293,8 +293,8 @@ export function Auth({ onDone }: { onDone?: () => void }) {
       </div>
 
       <p className="mt-6 text-center text-[10px] leading-relaxed text-slate-600">
-        By creating an account you confirm you are 18 or older and accept the fair-play and
-        responsible-gambling rules. Play responsibly — never stake more than you can afford to lose.
+        By creating an account you confirm you are 25 or older, as the Lotteries and Gaming
+        Act requires in Uganda, and accept the fair-play and responsible-gambling rules. Play responsibly — never stake more than you can afford to lose.
       </p>
     </div>
   )
