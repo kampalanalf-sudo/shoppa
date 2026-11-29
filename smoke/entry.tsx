@@ -1,4 +1,5 @@
 import { renderToString } from 'react-dom/server'
+import { GAMES, MAX_WIN_MULTIPLE, gamesAboveCap } from '../src/lib/games'
 import App from '../src/App'
 import { StoreProvider } from '../src/lib/store'
 import { Home } from '../src/pages/Home'
@@ -188,6 +189,19 @@ check('slot RTP ~96.2%', (() => {
   console.log(`     slot sim RTP = ${(rtp * 100).toFixed(2)}%`)
   return Math.abs(rtp - 0.962) < 0.006
 })())
+
+// ------------------------------------------------------------------ max win --
+/*
+ * Every card advertises a max win. The settle functions enforce
+ * `payout_limits.max_win_multiple`, which is 50. A card claiming 1,000,000x on a
+ * game that cannot pay more than 50x is advertising a win no player can ever
+ * win — and this file previously had no way to notice, because the check that
+ * was supposed to catch it was a module-level `throw` that Vite bundles without
+ * ever running. Checked here, where the code actually executes.
+ */
+check('no game advertises a win above the 50x payout cap', gamesAboveCap().length === 0)
+check('the advertised cap matches the enforced one', MAX_WIN_MULTIPLE === 50)
+check('every game still advertises some max win', GAMES.every((g) => /\d/.test(g.maxWin)))
 
 console.log(fails ? `\n${fails} FAILURES` : '\nall render + invariant checks passed')
 process.exit(fails ? 1 : 0)

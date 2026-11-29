@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { GAMES, LIVE_WINS, asset } from '../lib/games'
+import { GAMES, asset, gameById } from '../lib/games'
+import { useLiveWins } from '../lib/liveWins'
 import { SPORTS_HERO } from '../lib/fixtureArt'
 import type { GameId } from '../lib/types'
 import { compact, money, mult } from '../lib/format'
@@ -315,27 +316,9 @@ export function Home({ onPlay, onSearch, onFair, onProxiCash, onSports }: Props)
           ))}
         </div>
 
-        {/* live wins table */}
+        {/* live wins table — real settled rounds from public.live_wins (0031) */}
         <div className="mt-8 grid gap-3 lg:grid-cols-[1.5fr_1fr]">
-          <div className="panel overflow-hidden">
-            <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3">
-              <h3 className="flex items-center gap-2 text-[13px] font-bold text-white"><IconLive size={14} className="text-neon-lime" /> Live wins</h3>
-              <span className="chip !border-white/[0.07] normal-case tracking-normal"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" /> streaming</span>
-            </div>
-            <div className="divide-y divide-white/[0.04]">
-              {LIVE_WINS.slice(0, 6).map((w, i) => (
-                <div key={i} className="flex items-center gap-3 px-4 py-2.5">
-                  <span className="grid h-7 w-7 place-items-center rounded-full bg-gradient-to-br from-neon-cyan/25 to-neon-violet/25 text-[10px] font-black text-white">
-                    {w.user.slice(0, 2).toUpperCase()}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-[11.5px] text-slate-300">{w.user}</span>
-                  <span className="hidden truncate text-[11px] text-slate-500 sm:block">{w.game}</span>
-                  <span className="num text-[11.5px] font-bold text-white">UGX {money(w.amount)}</span>
-                  <span className="num w-14 shrink-0 rounded bg-neon-lime/15 py-0.5 text-center text-[10px] font-bold text-neon-lime">{mult(w.mult)}</span>
-                </div>
-              ))}
-            </div>
-          </div>
+          <LiveWinsPanel />
 
           <div className="panel p-4">
             <h3 className="flex items-center gap-2 text-[13px] font-bold text-white"><IconShield size={14} className="text-emerald-400" /> Why FloatBet</h3>
@@ -359,6 +342,58 @@ export function Home({ onPlay, onSearch, onFair, onProxiCash, onSports }: Props)
         </div>
       </div>
 
+    </div>
+  )
+}
+
+/**
+ * Real wins, or an honest empty state.
+ *
+ * The badge used to read "streaming" beside a pulsing green dot over eight
+ * invented rows. A dot that pulses is a factual claim — it says something is
+ * arriving — so it only appears when something is.
+ */
+function LiveWinsPanel() {
+  const { wins, loading, failed } = useLiveWins()
+
+  return (
+    <div className="panel overflow-hidden">
+      <div className="flex items-center justify-between border-b border-white/[0.06] px-4 py-3">
+        <h3 className="flex items-center gap-2 text-[13px] font-bold text-white">
+          <IconLive size={14} className="text-neon-lime" /> Live wins
+        </h3>
+        {wins.length > 0 ? (
+          <span className="chip !border-white/[0.07] normal-case tracking-normal">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" /> last hour
+          </span>
+        ) : (
+          <span className="chip !border-white/[0.07] normal-case tracking-normal text-slate-500">
+            {loading ? 'loading…' : failed ? 'unavailable' : 'quiet right now'}
+          </span>
+        )}
+      </div>
+      <div className="divide-y divide-white/[0.04]">
+        {wins.slice(0, 6).map((w, i) => (
+          <div key={i} className="flex items-center gap-3 px-4 py-2.5">
+            <span className="grid h-7 w-7 place-items-center rounded-full bg-gradient-to-br from-neon-cyan/25 to-neon-violet/25 text-[10px] font-black text-white">
+              {w.player.slice(0, 2).toUpperCase()}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-[11.5px] text-slate-300">{w.player}</span>
+            <span className="hidden truncate text-[11px] text-slate-500 sm:block">{gameById(w.game)?.name ?? w.game}</span>
+            <span className="num text-[11.5px] font-bold text-white">UGX {money(w.payout_px)}</span>
+            <span className="num w-14 shrink-0 rounded bg-neon-lime/15 py-0.5 text-center text-[10px] font-bold text-neon-lime">{mult(w.multiplier)}</span>
+          </div>
+        ))}
+        {wins.length === 0 && (
+          <div className="px-4 py-6 text-center text-[11.5px] text-slate-500">
+            {failed
+              ? 'Could not load live wins. This is a problem on our side, not an empty board.'
+              : loading
+                ? 'Loading…'
+                : 'Nobody has won in the last hour. When someone does, it appears here — with their real payout.'}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

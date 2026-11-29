@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { GAMES, LIVE_WINS } from '../lib/games'
+import { GAMES, gameById } from '../lib/games'
+import { useLiveWins } from '../lib/liveWins'
 import { compact, money, mult, shortHash, timeAgo } from '../lib/format'
 import type { GameId } from '../lib/types'
 import { useStore } from '../lib/store'
@@ -511,7 +512,34 @@ export function Wordmark({
 /* ------------------------------------------------------------------ Live win ticker */
 
 export function WinTicker() {
-  const rows = useMemo(() => [...LIVE_WINS, ...LIVE_WINS], [])
+  const { wins, loading, failed } = useLiveWins()
+
+  /*
+   * Three honest states, and no fourth.
+   *
+   * This used to loop a hardcoded list of eight invented winners under a pulsing
+   * dot labelled "streaming". It was the most misleading thing on the site, and
+   * several of its rows advertised wins above the 50x cap the settle function
+   * enforces. Now it shows real rows from public.live_wins (0031), or says
+   * plainly that there are none.
+   */
+  if (failed) {
+    return (
+      <div className="border-b border-white/[0.05] bg-ink-900/60 px-4 py-2 text-center text-[11px] text-slate-600">
+        Live wins are unavailable right now.
+      </div>
+    )
+  }
+
+  if (loading || wins.length === 0) {
+    return (
+      <div className="border-b border-white/[0.05] bg-ink-900/60 px-4 py-2 text-center text-[11px] text-slate-600">
+        {loading ? 'Loading wins…' : 'No wins in the last hour yet — the first one will show here.'}
+      </div>
+    )
+  }
+
+  const rows = [...wins, ...wins]
   return (
     <div className="relative overflow-hidden border-b border-white/[0.05] bg-ink-900/60">
       <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-16 bg-gradient-to-r from-ink-950 to-transparent" />
@@ -520,13 +548,13 @@ export function WinTicker() {
         {rows.map((w, i) => (
           <div key={i} className="flex items-center gap-2 whitespace-nowrap rounded-full border border-white/[0.05] bg-white/[0.02] px-3 py-1">
             <span className="grid h-5 w-5 place-items-center rounded-full bg-gradient-to-br from-neon-cyan/30 to-neon-violet/30 text-[9px] font-black text-white">
-              {w.user.slice(0, 2).toUpperCase()}
+              {w.player.slice(0, 2).toUpperCase()}
             </span>
-            <span className="text-[11px] text-slate-400">{w.user}</span>
+            <span className="text-[11px] text-slate-400">{w.player}</span>
             <span className="text-[11px] text-slate-600">won</span>
-            <span className="num text-[11px] font-bold text-white">UGX {money(w.amount)}</span>
-            <span className="num rounded bg-neon-lime/15 px-1.5 py-0.5 text-[10px] font-bold text-neon-lime">{mult(w.mult)}</span>
-            <span className="hidden text-[11px] text-slate-600 sm:inline">on {w.game}</span>
+            <span className="num text-[11px] font-bold text-white">UGX {money(w.payout_px)}</span>
+            <span className="num rounded bg-neon-lime/15 px-1.5 py-0.5 text-[10px] font-bold text-neon-lime">{mult(w.multiplier)}</span>
+            <span className="hidden text-[11px] text-slate-600 sm:inline">on {gameById(w.game)?.name ?? w.game}</span>
           </div>
         ))}
       </div>
@@ -536,88 +564,34 @@ export function WinTicker() {
 
 /* ------------------------------------------------------------------ Chat */
 
-const CHAT_SEED = [
-  { user: 'Nakato_UG', msg: 'that 842x on Lift Off was unreal 🤯', vip: true },
-  { user: 'zeroCool', msg: 'anyone hitting plinko 16 rows high risk tonight?' },
-  { user: 'KampalaKid', msg: 'withdrew in 40 seconds. floatbet is fast', attached: true },
-  { user: 'Achieng', msg: 'rain incoming, get in the chat' },
-  { user: 'moon_vault', msg: 'mines 3 bombs 12 gems = printer' },
-  { user: 'slyfox', msg: 'kk everyone gl' },
-]
-
-export function ChatDock({ onOpenRoom }: { onOpenRoom?: () => void } = {}) {
-  const [open, setOpen] = useState(false)
-  const [msgs, setMsgs] = useState(CHAT_SEED)
-  const [text, setText] = useState('')
-  const { username, toast } = useStore()
-
-  const send = () => {
-    if (!text.trim()) return
-    setMsgs((m) => [...m, { user: username, msg: text.trim(), vip: false }])
-    setText('')
-    toast({ kind: 'success', title: 'Message sent', body: 'You earned +2 XP for chatting.' })
-  }
-
+/**
+ * The chat launcher.
+ *
+ * This used to be a two-mode component: a launcher button, and — if nobody
+ * passed `onOpenRoom` — a fake "English Chat" panel rendering a constant array
+ * of eight invented users, complete with a "Withdrawal completed · UGX 4,210"
+ * receipt from a person who does not exist and a green dot marked "live". Its
+ * `send()` appended to local state and told the player they had earned XP for a
+ * message that went nowhere.
+ *
+ * `App.tsx` always passes `onOpenRoom`, which opens `ChatRoom` — the real one,
+ * on `chat_messages`, with live inserts, real gifting and a real withdrawal
+ * receipt attached only to a real message. So the dead mode was never seen. It
+ * is deleted rather than kept, because "unreachable today" is one refactor away
+ * from "on sale tomorrow", and a fabricated payout receipt is not something to
+ * leave lying in the tree.
+ */
+export function ChatDock({ onOpenRoom }: { onOpenRoom: () => void }) {
   return (
     <div className="fixed bottom-4 right-4 z-30 hidden xl:block">
-      {onOpenRoom ? (
-        <button
-          type="button"
-          onClick={onOpenRoom}
-          className="flex items-center gap-2 rounded-full border border-white/10 bg-ink-850/95 px-4 py-2.5 text-[12.5px] font-bold text-white shadow-pop backdrop-blur-xl transition hover:border-neon-lime/40"
-        >
-          <IconChat size={16} className="text-neon-lime" /> Live Room
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-        </button>
-      ) : open ? (
-        <div className="w-[320px] animate-popIn overflow-hidden rounded-2xl border border-white/10 bg-ink-850/95 shadow-pop backdrop-blur-xl">
-          <div className="flex items-center justify-between border-b border-white/[0.07] px-3.5 py-2.5">
-            <div className="flex items-center gap-2">
-              <IconChat size={15} className="text-neon-lime" />
-              <span className="text-[12.5px] font-bold text-white">English Chat</span>
-              <span className="chip !px-2 !py-0.5 !text-[10px] normal-case tracking-normal">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />live
-              </span>
-            </div>
-            <button type="button" onClick={() => setOpen(false)} aria-label="Close chat" className="text-slate-500 hover:text-white">
-              <IconClose size={15} />
-            </button>
-          </div>
-          <div className="h-56 space-y-2 overflow-y-auto px-3.5 py-3">
-            {msgs.map((m, i) => (
-              <div key={i} className="text-[12px] leading-relaxed">
-                <span className={`font-bold ${m.vip ? 'text-gold' : 'text-neon-cyan'}`}>{m.user}</span>
-                {m.vip && <span className="ml-1 rounded bg-gold/15 px-1 text-[9px] font-black uppercase text-gold">vip</span>}
-                <span className="ml-1 text-slate-400">{m.msg}</span>
-                {m.attached && (
-                  <div className="mt-1 flex items-center gap-2 rounded-lg border border-white/[0.07] bg-white/[0.03] px-2 py-1.5 text-[10.5px] text-slate-400">
-                    <IconCheck size={12} className="text-emerald-400" /> Withdrawal completed · UGX 4,210
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-          <div className="flex gap-1.5 border-t border-white/[0.07] p-2.5">
-            <input
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && send()}
-              placeholder="Say something…"
-              className="field !py-2 !text-[12px]"
-            />
-            <button type="button" onClick={send} className="btn-primary !px-3 !py-2 !text-[12px]">Send</button>
-          </div>
-        </div>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          className="flex items-center gap-2 rounded-full border border-white/10 bg-ink-850/95 px-4 py-2.5 text-[12.5px] font-bold text-white shadow-pop backdrop-blur-xl transition hover:border-neon-lime/40"
-        >
-          <IconChat size={16} className="text-neon-lime" /> Chat
-          <span className="rounded-full bg-white/10 px-1.5 text-[10px]">live</span>
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={onOpenRoom}
+        className="flex items-center gap-2 rounded-full border border-white/10 bg-ink-850/95 px-4 py-2.5 text-[12.5px] font-bold text-white shadow-pop backdrop-blur-xl transition hover:border-neon-lime/40"
+      >
+        <IconChat size={16} className="text-neon-lime" /> Live Room
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+      </button>
     </div>
   )
 }
