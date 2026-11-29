@@ -26,6 +26,7 @@ type NavView =
   | 'auth'
   | 'topup'
   | 'float'
+  | 'floatpay'
   | 'referral'
 
 type HeaderProps = {
@@ -205,8 +206,11 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
                 {/* Float is a credit line, so it belongs with the money items and
                     not in a promo slot: a player should be able to find the terms
                     again after they have borrowed. */}
-                <MenuItem icon={<IconBolt size={15} />} onClick={() => { setAccountOpen(false); onNavigate('float') }}>
-                  Float — borrow credit
+                <MenuItem icon={<IconBolt size={15} />} onClick={() => { setAccountOpen(false); onNavigate('floatpay') }}>
+                  Float Me — pay in &amp; borrow
+                </MenuItem>
+                <MenuItem icon={<IconInfo size={15} />} onClick={() => { setAccountOpen(false); onNavigate('float') }}>
+                  Your float &amp; limit
                 </MenuItem>
                 <MenuItem icon={<IconGift size={15} />} onClick={() => { setAccountOpen(false); onNavigate('referral') }}>
                   Refer a friend
@@ -685,7 +689,7 @@ export function BottomBar({ view, onNavigate }: { view: NavView; onNavigate: Hea
     { label: 'Home', icon: <IconHome size={19} />, onClick: () => onNavigate('home'), active: view === 'home' },
     { label: 'Wallet', icon: <IconWallet size={19} />, onClick: () => setWalletOpen(true) },
     { label: 'Top up', icon: <IconBolt size={19} />, onClick: () => onNavigate('topup'), active: view === 'topup' },
-    { label: 'Float', icon: <IconBolt size={19} />, onClick: () => onNavigate('float'), active: view === 'float' },
+    { label: 'Float Me', icon: <IconBolt size={19} />, onClick: () => onNavigate('floatpay'), active: view === 'floatpay' },
     { label: 'Cash out', icon: <IconWallet size={19} />, onClick: () => onNavigate('cashout'), active: view === 'cashout' },
   ]
   return (

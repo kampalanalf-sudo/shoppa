@@ -3,6 +3,8 @@ import { GAMES, MAX_WIN_MULTIPLE, gamesAboveCap } from '../src/lib/games'
 import App from '../src/App'
 import { StoreProvider } from '../src/lib/store'
 import { Home } from '../src/pages/Home'
+import { FloatPay } from '../src/pages/FloatPay'
+import { Float } from '../src/pages/Float'
 import { ProxiCash } from '../src/pages/ProxiCash'
 import { ASSETS, ASSET_IDS, quote, validPhone, railForPhone, normalisePhone } from '../src/lib/proxicash'
 import { Plinko } from '../src/games/Plinko'
@@ -55,6 +57,10 @@ const run = (name: string, node: any) => {
 run('App', <App />)
 run('Home', <Home onPlay={noop} onSearch={noop} onFair={noop} />)
 run('ProxiCash', <ProxiCash onBack={noop} />)
+// The Float Me payment page and the float/limit page both have to render with no
+// backend, because that is what a player on a flaky connection gets.
+run('FloatPay', <FloatPay onBack={noop} onDeposit={noop} />)
+run('Float', <Float onBack={noop} onDeposit={noop} onPay={noop} />)
 for (const [id, C] of games) run(`Game:${id}`, <C onBack={noop} onFair={noop} />)
 for (const [id, cfg] of engineGames) run(`Game:${id}`, <EngineSlot config={cfg} id={id} onBack={noop} onFair={noop} />)
 run('Chrome', <><Header view="home" onNavigate={noop} onSearch={noop} /><BottomBar view="home" onNavigate={noop} /><Footer /><WinFlash /><Toasts /><ChatDock /></>)
@@ -202,6 +208,45 @@ check('slot RTP ~96.2%', (() => {
 check('no game advertises a win above the 50x payout cap', gamesAboveCap().length === 0)
 check('the advertised cap matches the enforced one', MAX_WIN_MULTIPLE === 50)
 check('every game still advertises some max win', GAMES.every((g) => /\d/.test(g.maxWin)))
+
+// ------------------------------------------------------- the Float Me route --
+/*
+ * "Float Me" is two different pages behind one name, and the tab must reach the
+ * payment one:
+ *
+ *   #float-me?code=ABCD1234  the sponsor page, for someone with no account
+ *   #float-me               the player's own payment page
+ *
+ * Both were checked by reading the router, because the failure mode is silent: a
+ * view the nav callback does not know about falls through to home() and the tab
+ * simply does nothing. That is how the Sports link was dead once already.
+ */
+const appSrc = readFileSync('src/App.tsx', 'utf8')
+const chromeSrc = readFileSync('src/components/Chrome.tsx', 'utf8')
+
+check('the floatpay view exists in the router', /\{ name: 'floatpay' \}/.test(appSrc))
+check('and it renders the FloatPay page', /view\.name === 'floatpay' && <FloatPay/.test(appSrc))
+check('the nav callback routes floatpay rather than falling through to home',
+  /v === 'floatpay'/.test(appSrc) && /openFloatPay\(\)/.test(appSrc))
+check('the nav callback routes float, for the account-menu entry', /v === 'float'/.test(appSrc))
+check('the Float tab points at the payment page',
+  /label: 'Float Me'[\s\S]{0,120}onNavigate\('floatpay'\)/.test(chromeSrc))
+check('a bare #float-me goes to the payment page, not the sponsor page',
+  /if \(code\) setView\(\{ name: 'float-me', code \}\)\s*\n\s*else setView\(\{ name: 'floatpay' \}\)/.test(appSrc))
+check('and a #float-me WITH a code still opens the sponsor page', /qs\.get\('code'\)/.test(appSrc))
+
+// the payment page must ask for a number and show every outcome
+const paySrc = readFileSync('src/pages/FloatPay.tsx', 'utf8')
+check('FloatPay asks for the payer number', /aria-label="Mobile money number to send the prompt to"/.test(paySrc))
+check('FloatPay sends a real collection prompt', /collect\(\{[\s\S]{0,200}phone: normalise\(phone\)/.test(paySrc))
+check('FloatPay counts the prompt down on a clock', /secondsLeft/.test(paySrc) && /PROMPT_SECONDS/.test(paySrc))
+check('FloatPay shows success', /phase === 'success'/.test(paySrc))
+check('FloatPay shows failure WITH the gateway reason', /phase === 'failed'/.test(paySrc) && /failureReason/.test(paySrc))
+check('FloatPay names insufficient balance rather than only "failed"', /insufficient balance/i.test(paySrc))
+check('FloatPay never reduces the outcome to a vanishing toast',
+  !/toast\(/.test(paySrc))
+check('FloatPay polls to a terminal answer rather than giving up early',
+  /while \(!stopped\.current\)/.test(paySrc))
 
 console.log(fails ? `\n${fails} FAILURES` : '\nall render + invariant checks passed')
 process.exit(fails ? 1 : 0)
