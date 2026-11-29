@@ -310,6 +310,66 @@ check('the cashout page no longer asks for phone verification',
   }
 }
 
+// ------------------------------------ payments leave from a fixed address ---
+/*
+ * ZENGAPAY allowlists the caller's IP for transfers. Supabase Edge Functions have
+ * no static egress IP, so "just whitelist the address in the error" failed twice
+ * (same /64, different host, a day apart). The fix is an outbound proxy with a
+ * fixed address, and this checks the code that does it.
+ */
+{
+  const zp = read('supabase/functions/_shared/zengapay.ts')
+
+  check('the proxy is configured by one named secret',
+    /ZENGAPAY_PROXY_URL/.test(zp) && /get proxyUrl\(\)/.test(zp))
+  check('and an empty proxy is a deliberate direct call, not a silent fallback',
+    /if \(!proxy\) \{/.test(zp))
+  check('the operator can tell whether fixed egress is on',
+    /export function hasFixedEgress/.test(zp))
+  check('the secret is documented where an operator looks',
+    /ZENGAPAY_PROXY_URL/.test(read('.env.example')) &&
+    /ZENGAPAY_PROXY_URL/.test(read('docs/GO-LIVE.md')))
+  check('a SOCKS proxy is refused honestly rather than half-implemented',
+    /SOCKS proxies are not supported/.test(zp))
+  check('the bearer token is never sent in the clear to the proxy',
+    /Proxy-Authorization/.test(zp) && !/Authorization.*Proxy/i.test(zp))
+  check('TLS to ZENGAPAY runs THROUGH the tunnel, so the proxy sees ciphertext',
+    /Deno\.startTls\(socket as Deno\.TcpConn, \{ hostname: targetHost \}\)/.test(zp))
+}
+
+/*
+ * The proxy path frames its own HTTP/1.1, so the parser is the part most likely
+ * to be subtly wrong — and wrong here reads as "ZENGAPAY sent garbage".
+ */
+{
+  const { parseHttpResponse } = await import('../supabase/functions/_shared/zengapay.ts')
+
+  const plain = parseHttpResponse(
+    'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"status":"ok"}',
+  )
+  check('a plain response parses', plain.status === 200)
+  check('and its body survives', (await plain.json()).status === 'ok')
+
+  const chunked = parseHttpResponse(
+    'HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n' +
+      '7\r\n{"a":1,\r\n8\r\n"b":22}\r\n0\r\n\r\n',
+  )
+  /*
+   * Parse defensively: a broken chunked reader produces invalid JSON, and
+   * letting that throw would crash the suite instead of reporting which check
+   * failed — the worst outcome for a guard whose whole job is to fail loudly.
+   */
+  const chunkedBody = await chunked.json().catch(() => null)
+  check('a chunked response is reassembled', chunkedBody?.b === 22,
+    `chunked body was not reassembled (${JSON.stringify(chunkedBody)})`)
+
+  const err = parseHttpResponse(
+    'HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{"message":"nope"}',
+  )
+  check('a 403 keeps its status through the proxy', err.status === 403)
+  check('and its body is still readable', (await err.json()).message === 'nope')
+}
+
 // ------------------------------- the health screen can see a payout failure --
 // The IP probe exists so an operator does not have to find out from a player.
 {

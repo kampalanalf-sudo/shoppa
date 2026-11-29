@@ -319,9 +319,28 @@ fails.
 
 If the provider's form accepts CIDR, allowlisting `2a05:d01c:76e:790b::/64` is a
 reasonable stopgap: it covers the current egress block, and it is exactly the kind
-of window that is itself a risk, so treat it as temporary. The durable fix is a
-fixed egress — a small always-on proxy or VPS with a static address, called from
-the Edge Function — and that one address allowlisted once.
+of window that is itself a risk, so treat it as temporary.
+
+**The durable fix is implemented and needs one secret.** `_shared/zengapay.ts`
+already routes every outbound call through an HTTP CONNECT tunnel when
+`ZENGAPAY_PROXY_URL` is set. To turn payouts on:
+
+1. Put a small always-on box with a fixed public address between Supabase and
+   ZENGAPAY. Anything that speaks HTTP CONNECT works: a $5 VPS running squid or
+   tinyproxy, a container, or a hosted service (Fixie, QuotaGuard).
+2. **Allowlist the PROXY's address at ZENGAPAY**, not the address in the error
+   message. Settings → Developer Settings → IP Address(es).
+3. `supabase secrets set ZENGAPAY_PROXY_URL=http://user:pass@HOST:PORT`
+4. Redeploy the edge functions, then check the admin health screen: the
+   *Withdrawals (payout IP whitelist)* row reads from `/v1/account` through the
+   proxy, so a green row means the path payouts actually use is working.
+
+The token never reaches the proxy in the clear — the tunnel carries TLS to
+ZENGAPAY end to end, and the proxy only sees the CONNECT target and ciphertext.
+SOCKS is not supported and is refused explicitly rather than half-working.
+
+Until the secret is set, deposits still work and payouts are refused with a
+message that says so. The health screen distinguishes the two cases.
 
 The admin health screen still reads `/v1/account` (whitelisted identically to
 `/v1/transfers`) and reports **Withdrawals (payout IP whitelist)**. Because the

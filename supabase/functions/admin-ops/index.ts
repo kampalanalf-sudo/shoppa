@@ -24,7 +24,7 @@
 // share that gate exactly and they are the other place that moves money.
 import { CORS, json, readEnv } from '../_shared/http.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4'
-import {
+import { hasFixedEgress,
   GatewayError, disbursePayment, normalizePhone, assertLiveSafety, paymentReadiness,
   checkIpAllowed,
 } from '../_shared/zengapay.ts'
@@ -315,7 +315,11 @@ async function health(): Promise<Response> {
         state: ip.allowed ? 'ok' : 'bad',
         detail: ip.allowed
           ? 'this server\'s IP is whitelisted for transfers'
-          : `ZENGAPAY refuses this server${ip.ip ? ` (${ip.ip})` : ''}. ` +
+          : hasFixedEgress()
+            ? `ZENGAPAY refuses this server${ip.ip ? ` (${ip.ip})` : ''} even through ` +
+              'the fixed-egress proxy. The proxy\'s own address is probably not ' +
+              'whitelisted at ZENGAPAY — that is the address to add, not this one.'
+            : `ZENGAPAY refuses this server${ip.ip ? ` (${ip.ip})` : ''}. ` +
             /*
              * "Add that IP" was the old advice and it cannot hold: this host has
              * no static egress address, so the address that was refused is not
