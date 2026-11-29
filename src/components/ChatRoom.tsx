@@ -4,6 +4,9 @@ import { onChatMessage, supabase, type ChatRow, type GiftRow } from '../lib/supa
 import { money } from '../lib/format'
 import { sfx } from '../lib/sound'
 import { IconClose, IconChat, IconBolt } from './Icons'
+import { RoomPresence, RainComposer } from './RoomPresence'
+import { DmPanel } from './DmPanel'
+import { roomSeats, type Seat } from '../lib/room'
 
 type Msg = ChatRow & { sending?: boolean }
 
@@ -27,6 +30,10 @@ export function ChatRoom({ onClose }: { onClose: () => void }) {
   const [giftNote, setGiftNote] = useState('')
   const [incoming, setIncoming] = useState<GiftRow[]>([])
   const [tick, setTick] = useState(0)
+  const [seats, setSeats] = useState<Seat[]>([])
+  const [raining, setRaining] = useState(false)
+  const [dmWith, setDmWith] = useState<Seat | null>(null)
+  const [dmOpen, setDmOpen] = useState(false)
   const scroller = useRef<HTMLDivElement>(null)
 
   const balance = wallet?.balance_px ?? 0
@@ -83,6 +90,16 @@ export function ChatRoom({ onClose }: { onClose: () => void }) {
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })
   }, [msgs.length])
+
+  // The roster, used by the rain composer to say how many ways a total splits.
+  useEffect(() => {
+    if (!user) return
+    let alive = true
+    const load = () => void roomSeats('lobby').then((s) => { if (alive) setSeats(s) })
+    load()
+    const t = window.setInterval(load, 30_000)
+    return () => { alive = false; window.clearInterval(t) }
+  }, [user])
 
   const send = useCallback(async () => {
     const body = text.trim()
@@ -170,6 +187,14 @@ export function ChatRoom({ onClose }: { onClose: () => void }) {
             <span className="num rounded-md bg-neon-lime/10 px-2 py-0.5 text-[11px] font-bold text-neon-lime">
               UGX {money(balance)}
             </span>
+            <button
+              type="button"
+              onClick={() => setDmOpen(true)}
+              className="text-slate-500 hover:text-white"
+              title="Private messages"
+            >
+              ✉
+            </button>
             <button type="button" onClick={onClose} aria-label="Close chat" className="text-slate-500 hover:text-white">
               <IconClose size={16} />
             </button>
@@ -208,6 +233,12 @@ export function ChatRoom({ onClose }: { onClose: () => void }) {
             ))}
           </div>
         )}
+
+        {/* who is here, and the rain that pays them */}
+        <RoomPresence
+          onOpenDm={(seat) => setDmWith(seat)}
+          onRain={() => setRaining(true)}
+        />
 
         {/* messages */}
         <div ref={scroller} className="flex-1 space-y-2 overflow-y-auto px-3.5 py-3">
@@ -310,6 +341,15 @@ export function ChatRoom({ onClose }: { onClose: () => void }) {
           </div>
         )}
 
+        {raining && (
+          <RainComposer
+            seats={seats.filter((s) => s.user_id !== user?.id).length}
+            balance={balance}
+            onDone={() => setTick((n) => n + 1)}
+            onClose={() => setRaining(false)}
+          />
+        )}
+
         {/* composer */}
         <div className="flex gap-1.5 border-t border-white/[0.07] p-2.5">
           <input
@@ -330,6 +370,13 @@ export function ChatRoom({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </div>
+
+      {(dmOpen || dmWith) && (
+        <DmPanel
+          withUser={dmWith ? { user_id: dmWith.user_id, username: dmWith.username, avatar_url: dmWith.avatar_url } : null}
+          onClose={() => { setDmOpen(false); setDmWith(null) }}
+        />
+      )}
     </div>
   )
 }

@@ -287,5 +287,61 @@ check('the counter in the payload comes back from the database',
 // the API must never report a lifetime award as the live count
 check('the counter defaults to zero, not undefined', /remaining: 0, awarded: 0/.test(playSrc))
 
+// ------------------------------------------------- the chat room invariants --
+/*
+ * The room moves real money between players, so the things that must never be
+ * true are worth asserting in the source as well as in the database tests.
+ */
+{
+  const room = readFileSync('supabase/migrations/0035_chat_room.sql', 'utf8')
+  const roomLib = readFileSync('src/lib/room.ts', 'utf8')
+  const rain = readFileSync('src/components/RoomPresence.tsx', 'utf8')
+
+  // Presence decides who gets paid, so it cannot be a client-side claim.
+  check('the rain pays seats the SERVER thinks are live',
+    /from room_presence r/.test(room) && /last_seen > now\(\)/.test(room))
+  check('and a stale seat is excluded, not just an unseated player',
+    /room_presence_ttl_seconds/.test(room))
+
+  // The sender must never be a recipient of their own rain.
+  check('the rain never pays the sender',
+    /and r\.user_id <> v_uid/.test(room))
+
+  // Money must not vanish to rounding.
+  check('the remainder is returned to the sender, not kept',
+    /v_change := p_total_px - \(v_share \* v_seats\)/.test(room) &&
+    /v_after := v_balance - p_total_px \+ v_change/.test(room) &&
+    /gifted_out_px = gifted_out_px \+ \(p_total_px - v_change\)/.test(room))
+
+  // An empty room must be free to discover.
+  check('an empty room is refused before any debit',
+    room.indexOf('nobody else is in the room right now') <
+    room.indexOf('v_after := v_balance - p_total_px + v_change'))
+
+  // The browser divides for the preview only; the server divides for real.
+  check('the client says its division is only a preview',
+    /preview/i.test(rain))
+  check('the client never sends a per-person amount',
+    /p_share/.test(roomLib) === false)
+
+  // A private line must be private in the database, not just in the UI.
+  check('a DM is readable only by its two participants',
+    /create policy dm_messages_read on dm_messages[\s\S]{0,200}auth\.uid\(\) in \(t\.lo, t\.hi\)/.test(room))
+  check('and writable only as yourself',
+    /create policy dm_messages_send[\s\S]{0,200}auth\.uid\(\) = sender_id/.test(room))
+  check('the pair is stored once, in one order',
+    /constraint dm_ordered check \(lo < hi\)/.test(room))
+
+  // The tables are useless without privileges; this was a real bug.
+  check('the private tables are granted to authenticated',
+    /grant select, insert on dm_messages to authenticated/.test(room) &&
+    /grant select, insert on dm_threads to authenticated/.test(room))
+
+  // No video/audio was wired, and shipping a call button that does nothing is
+  // worse than not shipping one.
+  check('no non-functional call button was added',
+    !/video call|startCall|joinCall/i.test(rain))
+}
+
 console.log(fails ? `\n${fails} FAILURES` : '\nall render + invariant checks passed')
 process.exit(fails ? 1 : 0)
