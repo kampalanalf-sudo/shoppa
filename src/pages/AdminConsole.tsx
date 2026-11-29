@@ -46,7 +46,41 @@ type AuditRow = {
   created_at: string
 }
 
-type Tab = 'health' | 'cashouts' | 'audit'
+type FloatInstallment = { n: number; due_at: string; amount: number; paid: number }
+
+type FloatRow = {
+  id: string
+  username: string
+  user_id: string
+  status: 'active' | 'settled' | 'written_off'
+  principal: number
+  owed: number
+  repaid: number
+  fee_paid: number
+  outstanding: number
+  repaid_ratio: number
+  issued_at: string
+  due_at: string
+  settled_at: string | null
+  age_hours: number
+  hours_overdue: number
+  installments: FloatInstallment[]
+}
+
+type FloatTotals = {
+  count: number
+  active: number
+  settled: number
+  written_off: number
+  lent_total: number
+  repaid_total: number
+  levies_total: number
+  outstanding_total: number
+  overdue_now: number
+  oldest_active_hours: number
+}
+
+type Tab = 'health' | 'cashouts' | 'floats' | 'audit'
 
 const ago = (iso: string): string => {
   const mins = Math.floor((Date.now() - new Date(iso).getTime()) / 60000)
@@ -55,6 +89,21 @@ const ago = (iso: string): string => {
   const h = Math.floor(mins / 60)
   return h < 24 ? `${h}h ago` : `${Math.floor(h / 24)}d ago`
 }
+
+/**
+ * A full date and time, in the operator's own locale.
+ *
+ * Deliberately not `ago()`: on this page the distance from the 24-hour boundary
+ * is the fact that matters, so "issued Tue 14:03 · due Wed 14:03" is more useful
+ * than "1d ago". Seconds are dropped — they add noise, not precision anyone acts on.
+ */
+const stamp = (iso: string): string =>
+  new Date(iso).toLocaleString(undefined, {
+    day: '2-digit',
+    month: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
 
 const DOT: Record<Check['state'], string> = {
   ok: 'bg-emerald-400',
@@ -74,6 +123,12 @@ export function AdminConsole({ onHome }: { onHome: () => void }) {
   const [totals, setTotals] = useState<{ count: number; ugx_due: number; oldest_hours: number } | null>(null)
   const [cashBusy, setCashBusy] = useState(false)
   const [cashStatus, setCashStatus] = useState('requested')
+
+  const [floats, setFloats] = useState<FloatRow[]>([])
+  const [floatTotals, setFloatTotals] = useState<FloatTotals | null>(null)
+  const [floatBusy, setFloatBusy] = useState(false)
+  const [floatStatus, setFloatStatus] = useState<'' | 'active' | 'settled' | 'written_off'>('')
+  const [floatQuery, setFloatQuery] = useState('')
 
   const [audit, setAudit] = useState<AuditRow[]>([])
   const [auditBusy, setAuditBusy] = useState(false)
@@ -118,6 +173,40 @@ export function AdminConsole({ onHome }: { onHome: () => void }) {
     }
   }, [cashStatus])
 
+  /**
+   * The float ledger, read straight from Postgres rather than through the admin
+   * edge function.
+   *
+   * `admin_float_ledger()` checks `is_admin` against the caller's own JWT and
+   * raises for anyone else, so the authorisation is the database's, not this
+   * page's — a player who calls the RPC by hand gets an exception, not a list.
+   * Reading it directly also means this screen needs no edge-function deploy to
+   * work, which is the difference between a ledger that exists and one that is
+   * waiting on a release.
+   */
+  const loadFloats = useCallback(async () => {
+    setFloatBusy(true)
+    try {
+      if (!supabase) throw new Error('Backend is not configured.')
+      const { data, error } = await supabase.rpc('admin_float_ledger', {
+        p_status: floatStatus || null,
+        p_search: floatQuery.trim() || null,
+        p_limit: 200,
+      })
+      if (error) throw error
+      const body = (data ?? {}) as { rows?: FloatRow[]; totals?: FloatTotals }
+      setFloats(body.rows ?? [])
+      setFloatTotals(body.totals ?? null)
+      setNote(null)
+    } catch (e) {
+      setFloats([])
+      setFloatTotals(null)
+      setNote({ kind: 'bad', text: describeApiError(e, 'Could not load the float ledger.') })
+    } finally {
+      setFloatBusy(false)
+    }
+  }, [floatStatus, floatQuery])
+
   const loadAudit = useCallback(async () => {
     setAuditBusy(true)
     try {
@@ -136,8 +225,9 @@ export function AdminConsole({ onHome }: { onHome: () => void }) {
     if (!ready) return
     if (tab === 'health') void loadHealth()
     if (tab === 'cashouts') void loadCashouts()
+    if (tab === 'floats') void loadFloats()
     if (tab === 'audit') void loadAudit()
-  }, [ready, tab, loadHealth, loadCashouts, loadAudit])
+  }, [ready, tab, loadHealth, loadCashouts, loadFloats, loadAudit])
 
   const settle = useCallback(
     async (co: Cashout, action: 'paid' | 'failed' | 'cancelled') => {
@@ -216,6 +306,7 @@ export function AdminConsole({ onHome }: { onHome: () => void }) {
           [
             ['health', 'Health'],
             ['cashouts', 'Withdrawals'],
+            ['floats', 'Floats'],
             ['audit', 'Audit'],
           ] as const
         ).map(([id, label]) => (
@@ -417,6 +508,193 @@ export function AdminConsole({ onHome }: { onHome: () => void }) {
       )}
 
       {/* ------------------------------------------------------ audit --- */}
+      {tab === 'floats' && (
+        <>
+          {/*
+            The float ledger.
+
+            This page answers three questions an operator could not previously
+            answer without a SQL console: how much have we lent in total, how much
+            is still outstanding right now, and which player is late. The times
+            are shown in full rather than as "3h ago", because the 24-hour window
+            is the whole mechanism — a float at 23h50 is a different thing from
+            one at 26h, and an operator needs to see which they are looking at.
+          */}
+          <div className="mb-2 flex flex-wrap gap-1">
+            {(
+              [
+                ['', 'All'],
+                ['active', 'Outstanding'],
+                ['settled', 'Repaid'],
+                ['written_off', 'Written off'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id || 'all'}
+                type="button"
+                onClick={() => setFloatStatus(id)}
+                className={`rounded-md border px-2 py-1 text-[10.5px] font-bold transition ${
+                  floatStatus === id
+                    ? 'border-neon-lime bg-neon-lime/15 text-neon-lime'
+                    : 'border-white/10 bg-white/[0.02] text-slate-400'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+            <input
+              value={floatQuery}
+              onChange={(e) => setFloatQuery(e.target.value)}
+              placeholder="player…"
+              className="ml-auto w-[110px] rounded-md border border-white/10 bg-white/[0.02] px-2 py-1 text-[10.5px] text-slate-200 placeholder:text-slate-600"
+            />
+            <button
+              type="button"
+              onClick={() => void loadFloats()}
+              className="rounded-md border border-white/10 bg-white/[0.02] px-2 py-1 text-[10.5px] font-bold text-slate-300"
+            >
+              Refresh
+            </button>
+          </div>
+
+          {floatTotals && (
+            <div className="mb-2 grid grid-cols-2 gap-1 sm:grid-cols-4">
+              {[
+                ['Lent, all time', money(floatTotals.lent_total), 'text-white'],
+                ['Still outstanding', money(floatTotals.outstanding_total), 'text-amber-300'],
+                ['Repaid', money(floatTotals.repaid_total), 'text-emerald-400'],
+                ['Levy earned', money(floatTotals.levies_total), 'text-neon-lime'],
+              ].map(([label, value, tone]) => (
+                <div key={label} className="panel px-2.5 py-2">
+                  <p className="text-[9px] font-bold uppercase tracking-[.14em] text-slate-500">{label}</p>
+                  <p className={`num mt-0.5 text-[13.5px] font-bold ${tone}`}>UGX {value}</p>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {floatTotals && Number(floatTotals.overdue_now) > 0 && (
+            <div className="mb-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
+              <b>{floatTotals.overdue_now}</b>{' '}
+              {Number(floatTotals.overdue_now) === 1 ? 'float is' : 'floats are'} past the 24-hour
+              window right now. The levy is still running on them at 6% a day.
+            </div>
+          )}
+
+          {floatBusy && <p className="py-8 text-center text-[12px] text-slate-500">Loading…</p>}
+
+          {!floatBusy && floats.length === 0 && (
+            <div className="panel px-3 py-8 text-center">
+              <p className="text-[13px] font-bold text-white">No floats here</p>
+              <p className="mt-1 text-[11px] text-slate-500">
+                {floatStatus === 'active'
+                  ? 'Nobody owes the house money right now.'
+                  : 'Nothing has been lent under this filter.'}
+              </p>
+            </div>
+          )}
+
+          {!floatBusy && floats.length > 0 && (
+            <div className="space-y-1">
+              {floats.map((f) => {
+                const overdue = f.status === 'active' && Number(f.hours_overdue) > 0
+                const pct = Math.round(Number(f.repaid_ratio) * 100)
+                return (
+                  <div
+                    key={f.id}
+                    className={`panel px-3 py-2 ${overdue ? 'border-amber-500/40' : ''}`}
+                  >
+                    <div className="flex items-baseline gap-2">
+                      <span className="truncate text-[11.5px] font-bold text-white">{f.username}</span>
+                      <span
+                        className={`shrink-0 rounded px-1.5 py-0.5 text-[8.5px] font-bold uppercase tracking-wide ${
+                          f.status === 'active'
+                            ? overdue
+                              ? 'bg-amber-500/20 text-amber-300'
+                              : 'bg-neon-lime/15 text-neon-lime'
+                            : f.status === 'settled'
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-rose-500/15 text-rose-300'
+                        }`}
+                      >
+                        {f.status === 'active' ? (overdue ? 'overdue' : 'active') : f.status}
+                      </span>
+                      <span className="num ml-auto shrink-0 text-[11.5px] font-bold text-white">
+                        UGX {money(f.principal)}
+                      </span>
+                    </div>
+
+                    {/* the times, in full */}
+                    <div className="mt-1 grid grid-cols-2 gap-x-3 gap-y-0.5 text-[10px] text-slate-500 sm:grid-cols-3">
+                      <p>
+                        Issued{' '}
+                        <span className="text-slate-300">{stamp(f.issued_at)}</span>
+                      </p>
+                      <p>
+                        Due <span className="text-slate-300">{stamp(f.due_at)}</span>
+                      </p>
+                      <p>
+                        {f.settled_at ? (
+                          <>
+                            Repaid <span className="text-emerald-400">{stamp(f.settled_at)}</span>
+                          </>
+                        ) : (
+                          <>
+                            Owed{' '}
+                            <span className={overdue ? 'text-amber-300' : 'text-slate-300'}>
+                              UGX {money(f.outstanding)}
+                            </span>
+                          </>
+                        )}
+                      </p>
+                    </div>
+
+                    {/* repayment progress */}
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/[0.06]">
+                        <div
+                          className={`h-full rounded-full ${
+                            pct >= 100 ? 'bg-emerald-400' : overdue ? 'bg-amber-400' : 'bg-neon-lime'
+                          }`}
+                          style={{ width: `${Math.max(pct, 2)}%` }}
+                        />
+                      </div>
+                      <span className="num shrink-0 text-[9.5px] text-slate-500">
+                        {money(f.repaid)} / {money(f.principal)} repaid
+                        {Number(f.fee_paid) > 0 && ` · levy ${money(f.fee_paid)}`}
+                      </span>
+                    </div>
+
+                    {overdue && (
+                      <p className="mt-1 text-[10px] text-amber-300/90">
+                        {Number(f.hours_overdue).toFixed(1)}h past due
+                      </p>
+                    )}
+                    {f.installments?.length > 0 && f.status === 'active' && (
+                      <p className="mt-0.5 text-[9.5px] text-slate-600">
+                        {f.installments
+                          .map(
+                            (i) =>
+                              `${i.n}: ${money(i.amount)} ${Number(i.paid) >= Number(i.amount) ? '✓' : '—'}`,
+                          )
+                          .join('   ')}
+                      </p>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          {floats.length > 0 && floatTotals && (
+            <p className="mt-3 text-center text-[9.5px] text-slate-600">
+              Showing {floats.length} of {money(floatTotals.count)}. Totals cover every float
+              matching the filter, not only this page. Outstanding includes levy accrued so far.
+            </p>
+          )}
+        </>
+      )}
+
       {tab === 'audit' && (
         <>
           {auditBusy && <p className="py-8 text-center text-[12px] text-slate-500">Loading…</p>}

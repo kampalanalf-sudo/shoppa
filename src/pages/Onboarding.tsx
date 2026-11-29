@@ -5,7 +5,7 @@ import { sfx } from '../lib/sound'
 import { IconCheck, IconShield } from '../components/Icons'
 
 /**
- * Blocks play until the player has a real handle and has confirmed 18+.
+ * Blocks play until the player has a real handle and has confirmed 25+.
  * Both are required by the database before any cashout will be accepted.
  */
 export function Onboarding({ onDone }: { onDone: () => void }) {
@@ -72,7 +72,7 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
         </div>
         <h1 className="text-[22px] font-black text-white">Finish setting up</h1>
         <p className="mt-1 text-[12px] text-slate-500">
-          Your handle and 18+ confirmation. The phone is optional.
+          Your handle and 25+ confirmation. The phone is optional.
         </p>
       </div>
 
@@ -85,6 +85,13 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
           placeholder="Choose a username"
           className="field mb-1.5"
         />
+        {/*
+          The date of birth was taken at signup (Auth.tsx) and is the gate the
+          database actually reads via player_age_ok(). This is only the
+          acknowledgement, so it says 25 — the age the Lotteries and Gaming Act
+          2016 sets for casino and betting in Uganda — rather than the 18 it used
+          to say.
+        */}
         <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-white/10 bg-white/[0.02] px-2.5 py-2">
           <input
             type="checkbox"
@@ -93,8 +100,9 @@ export function Onboarding({ onDone }: { onDone: () => void }) {
             className="mt-0.5 h-4 w-4 accent-[#c6f24e]"
           />
           <span className="text-[11px] leading-relaxed text-slate-300">
-            I confirm I am <b className="text-white">18 or older</b> and accept the fair-play and
-            responsible-gambling rules.
+            I am <b className="text-white">25 or older</b> — gambling in Uganda is only for
+            people aged 25 and over — and I accept the fair-play and responsible-gambling
+            rules.
           </span>
         </label>
         <button

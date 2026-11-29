@@ -488,7 +488,7 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
       </div>
 
       <p className="mt-3 text-center text-[10px] text-slate-600">
-        Minimum deposit UGX {money(MIN_TOPUP)} · Minimum bet UGX {money(MIN_BET)} · 18+ · Play responsibly.
+        Minimum deposit UGX {money(MIN_TOPUP)} · Minimum bet UGX {money(MIN_BET)} · 25+ · Play responsibly.
       </p>
       {request?.created_at && (
         <p className="mt-1 text-center text-[9.5px] text-slate-700">

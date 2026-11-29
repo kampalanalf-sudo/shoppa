@@ -195,3 +195,91 @@ function friendly(message: string): string {
   }
   return m
 }
+
+// ------------------------------------------------- responsible play --------
+//
+// Everything below is a thin wrapper. The database decides what a limit means,
+// whether a raise is immediate, and whether a player is excluded — this file
+// only carries the answer to the screen. Nothing here should ever compute a
+// limit or an exclusion locally: a client that thinks it knows is a client that
+// can disagree with the server about whether someone may play.
+
+export type Headroom = {
+  daily_limit: number | null
+  weekly_limit: number | null
+  daily_used: number
+  weekly_used: number
+  daily_left: number | null
+  weekly_left: number | null
+  at_limit: boolean
+}
+
+export type PlayStatus = {
+  age_ok: boolean
+  age_verified: boolean
+  age_required: number
+  excluded: boolean
+  headroom: Headroom
+  limits: {
+    daily_limit: number | null
+    weekly_limit: number | null
+    daily_pending: number | null
+    weekly_pending: number | null
+    pending_at: string | null
+  } | null
+  float: { eligible: boolean; limit: number; reason?: string | null }
+}
+
+/** The account screen's single call: age, exclusion, headroom and the float offer. */
+export async function playStatus(): Promise<PlayStatus> {
+  if (!supabase) throw new Error('Backend is not configured.')
+  const { data, error } = await supabase.rpc('play_status')
+  if (error) throw new Error(friendly(error.message))
+  return data as PlayStatus
+}
+
+/**
+ * Set a deposit limit in shillings.
+ *
+ * Lowering is instant, raising waits 24 hours — the server enforces that, and
+ * the returned `pending` flag is how the screen explains it. Pass null for a
+ * limit you are not changing (not for "no limit"; there is no way to remove a
+ * limit, only to raise it, which is deliberate).
+ */
+export async function setPlayLimits(daily: number | null, weekly: number | null): Promise<{
+  daily: number | null
+  weekly: number | null
+  pending: boolean
+  pending_daily: number | null
+  pending_weekly: number | null
+  takes_effect_at: string | null
+  note?: string
+}> {
+  if (!supabase) throw new Error('Backend is not configured.')
+  const { data, error } = await supabase.rpc('set_play_limits', {
+    p_daily: daily === null ? null : Math.round(daily),
+    p_weekly: weekly === null ? null : Math.round(weekly),
+  })
+  if (error) throw new Error(friendly(error.message))
+  return data
+}
+
+/**
+ * Stop playing for a while. `days` null = permanent.
+ *
+ * This is not reversible from the player's side, by design: a break you can
+ * cancel the moment it stops being convenient is not a break.
+ */
+export async function selfExclude(days: number | null, reason?: string): Promise<{
+  until: string | null
+  permanent: boolean
+  note?: string
+}> {
+  if (!supabase) throw new Error('Backend is not configured.')
+  const { data, error } = await supabase.rpc('self_exclude', {
+    p_days: days,
+    p_reason: reason ?? null,
+  })
+  if (error) throw new Error(friendly(error.message))
+  return data
+}

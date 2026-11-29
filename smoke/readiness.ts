@@ -228,6 +228,27 @@ check('the cashout page no longer asks for phone verification',
   check('it never mistakes a word for an address', extractIp('Connection refused') === null,
     `(${extractIp('Connection refused')})`)
   check('no address in a token complaint', extractIp('Invalid API token supplied') === null)
+
+  /*
+   * THE ADDRESS ACTUALLY MOVES.
+   *
+   * The second live refusal named a different host in the same /64 as the first.
+   * Both must parse cleanly — a parser that chokes on the second shape would send
+   * the operator a message with no address in it — and the difference between
+   * them is the whole reason "just whitelist it" cannot be the answer.
+   */
+  const secondRefusal =
+    'Connection refused from unauthorized host. This IP ' +
+    '(2a05:d01c:76e:790b:5e8b:372c:178b:c235) is NOT PERMITTED to access this ' +
+    'endpoint on your account.'
+  check('the second live refusal is recognised too', isIpNotPermitted(secondRefusal))
+  check('and reads its address out', extractIp(secondRefusal) === '2a05:d01c:76e:790b:5e8b:372c:178b:c235',
+    `(${extractIp(secondRefusal)})`)
+  const a = extractIp(liveWording) ?? ''
+  const b = extractIp(secondRefusal) ?? ''
+  check('the two live refusals came from DIFFERENT hosts in one /64',
+    a !== b && a.split(':').slice(0, 4).join(':') === b.split(':').slice(0, 4).join(':'),
+    `(${a} vs ${b})`)
   check('an IP refusal is recognised', isIpNotPermitted(theirs))
   check('a token complaint is not mistaken for an IP refusal',
     !isIpNotPermitted('Invalid API token supplied'))
@@ -256,8 +277,22 @@ check('the cashout page no longer asks for phone verification',
     catch (e) { err = e }
     check('a 403 naming an IP becomes PROVIDER_IP_NOT_PERMITTED',
       err instanceof GatewayError && err.code === 'PROVIDER_IP_NOT_PERMITTED', `(${err?.code})`)
-    check('and it says what to do, in the operator\'s language',
-      /whitelist/i.test(err?.message ?? '') && /Developer Settings/i.test(err?.message ?? ''))
+    /*
+     * This used to assert the message told the operator to whitelist the
+     * address. That advice was wrong, and following it is what produced two
+     * failed payouts a day apart: this host has no static egress IP, so the
+     * address in the message is not the address the next request uses.
+     *
+     * The message must now name the address (support needs it) AND must not
+     * promise that allowlisting it fixes anything.
+     */
+    const ipMsg = err?.message ?? ''
+    check('and it warns that allowlisting the address will not hold',
+      /not a lasting fix/i.test(ipMsg) && /no fixed outbound address|no static egress/i.test(ipMsg),
+      `(${ipMsg.slice(0, 90)})`)
+    check('and it points at the durable fix', /fixed-egress proxy/i.test(ipMsg))
+    check('and it does NOT tell the operator to whitelist as though it would work',
+      /settings -> developer settings -> ip address/i.test(ipMsg) === false)
     check('and it keeps ZENGAPAY\'s own words, including the IP',
       (err?.message ?? '').includes('81.202.241.36'))
     check('and it does NOT blame the token', !/rejected our API token/i.test(err?.message ?? ''))
@@ -281,8 +316,12 @@ check('the cashout page no longer asks for phone verification',
   const admin = read('supabase/functions/admin-ops/index.ts')
   check('the health screen probes the payout path, not just deposits',
     /checkIpAllowed\(\)/.test(admin) && /key: 'payouts'/.test(admin))
-  check('it names the setting to change',
-    /Developer Settings/.test(admin) && /IP Address/.test(admin))
+  // Same correction as the error message: the screen must not send an operator
+  // back to the IP allowlist as though it were the fix.
+  check('it says the egress address is not fixed',
+    /no fixed outbound address/i.test(admin))
+  check('and it does not promise that allowlisting will fix it',
+    /Add that IP in Settings/.test(admin) === false)
   check('it says deposits are unaffected, because they are',
     /Deposits still work/.test(admin))
   check('the health screen reads the IP out of their message with extractIp',

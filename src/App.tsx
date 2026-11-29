@@ -18,6 +18,7 @@ import { ChatRoom } from './components/ChatRoom'
 import { Deposit } from './pages/Deposit'
 import { Float } from './pages/Float'
 import { FloatMe } from './pages/FloatMe'
+import { FloatPay } from './pages/FloatPay'
 import { Referral } from './pages/Referral'
 import { TopUpSuccess } from './pages/TopUpSuccess'
 import { AdminParked } from './pages/AdminParked'
@@ -39,6 +40,7 @@ import { Wheel } from './games/Wheel'
 import { Tower } from './games/Tower'
 import { Roulette } from './games/Roulette'
 import { Privacy } from './pages/Privacy'
+import { Responsible } from './pages/Responsible'
 import type { GameId } from './lib/types'
 
 type View =
@@ -51,8 +53,10 @@ type View =
   | { name: 'sportsbook' }
   | { name: 'support' }
   | { name: 'privacy' }
+  | { name: 'responsible' }
   | { name: 'deposit' }
   | { name: 'float' }
+  | { name: 'floatpay' }
   | { name: 'float-me'; code: string }
   | { name: 'referral' }
   | { name: 'topup-success'; reference: string | null; sessionId: string | null }
@@ -85,6 +89,23 @@ function Shell() {
     setView({ name: 'float' })
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
     try { window.history.replaceState(null, '', '#float') } catch { /* noop */ }
+  }, [])
+
+  /**
+   * "Float Me" — the pay-from-a-phone screen.
+   *
+   * This is a separate view from `float` on purpose. The `float` view is the
+   * credit product: your limit, the terms, the instalments. This one is the
+   * funding step, which needs a phone number and a live prompt, and mixing a
+   * text input and a running countdown into the terms screen hides both.
+   *
+   * Its own hash so a player who reloads on a slow connection comes back to the
+   * payment they were making rather than to the games.
+   */
+  const openFloatPay = useCallback(() => {
+    setView({ name: 'floatpay' })
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
+    try { window.history.replaceState(null, '', '#float-me') } catch { /* noop */ }
   }, [])
 
   useEffect(() => setSoundEnabled(sound), [sound])
@@ -136,9 +157,25 @@ function Shell() {
        * pays for a friend's deposit usually has no account. The code is in the
        * query string, so the link can be opened cold from WhatsApp.
        */
+      /*
+       * Two different things have both been called "Float Me", and the hash has
+       * to pick the right one:
+       *
+       *   #float-me?code=ABCD1234   the SPONSOR page — someone else paying for
+       *                             this player's deposit, usually with no
+       *                             account. Only meaningful with a code.
+       *   #float-me                the PLAYER's own payment page — key in a
+       *                             number, get the prompt, watch the clock.
+       *
+       * A link without a code is almost always a player who typed the hash or
+       * followed the tab, so it goes to the payment page. Requiring an account
+       * for the sponsor route would be the wrong way round, so the code decides.
+       */
       if (h === 'float-me') {
         const qs = new URLSearchParams(raw.split('?')[1] || '')
-        setView({ name: 'float-me', code: qs.get('code') || '' })
+        const code = qs.get('code') || ''
+        if (code) setView({ name: 'float-me', code })
+        else setView({ name: 'floatpay' })
         return
       }
       // Sports needs an account: a slip is attached to a wallet.
@@ -268,6 +305,10 @@ function Shell() {
           </>
         )
       }
+      // The player's own payment page needs a wallet to credit.
+      if (view.name === 'floatpay') {
+        setView({ name: 'auth' })
+      }
       return (
         <>
           <Header view="home" onNavigate={() => {}} onSearch={() => {}} />
@@ -309,9 +350,16 @@ function Shell() {
                   ? openCashout()
                   : v === 'topup'
                     ? openDeposit()
-                    : v === 'referral'
-                      ? openReferral()
-                      : home()
+                    // Both Float entries have to be here. Without them the tab
+                    // and the account-menu item fell through to home(), which is
+                    // precisely the dead-link bug this chain exists to prevent.
+                    : v === 'floatpay'
+                      ? openFloatPay()
+                      : v === 'float'
+                        ? openFloat()
+                        : v === 'referral'
+                          ? openReferral()
+                          : home()
         }
         onSearch={() => setSearch(true)}
       />
@@ -341,7 +389,8 @@ function Shell() {
         {isProxiCash && <ProxiCash onBack={home} />}
         {view.name === 'cashout' && <Cashout onBack={home} />}
         {view.name === 'deposit' && <Deposit onBack={home} onOpenFloat={openFloat} />}
-        {view.name === 'float' && <Float onBack={home} onDeposit={openDeposit} />}
+        {view.name === 'float' && <Float onBack={home} onDeposit={openDeposit} onPay={openFloatPay} />}
+        {view.name === 'floatpay' && <FloatPay onBack={home} onDeposit={openFloat} />}
         {view.name === 'float-me' && <FloatMe code={view.code} onHome={home} />}
         {view.name === 'referral' && <Referral onBack={home} />}
         {view.name === 'auth' && <Auth onDone={home} />}
@@ -349,6 +398,7 @@ function Shell() {
         {view.name === 'sportsbook' && <Sportsbook onBack={home} />}
         {view.name === 'support' && <Support onHome={home} onSignIn={() => setView({ name: 'auth' })} />}
         {view.name === 'privacy' && <Privacy onBack={home} />}
+        {view.name === 'responsible' && <Responsible onBack={home} />}
         {/* Placeholder kept so the grid does not shift while loading. */}
         {view.name === 'admin-parked' && <AdminParked onHome={home} />}
         {view.name === 'admin-players' && <AdminPlayers onHome={home} />}
@@ -361,8 +411,8 @@ function Shell() {
             onTopUpAgain={() => { home(); openDeposit() }}
           />
         )}
-        {!current && !isProxiCash && view.name !== 'sportsbook' && view.name !== 'support' && view.name !== 'privacy'
-          && view.name !== 'deposit' && view.name !== 'float' && view.name !== 'float-me'
+        {!current && !isProxiCash && view.name !== 'sportsbook' && view.name !== 'support' && view.name !== 'privacy' && view.name !== 'responsible'
+          && view.name !== 'deposit' && view.name !== 'float' && view.name !== 'floatpay' && view.name !== 'float-me'
           && view.name !== 'referral' && <Home onPlay={play} onSearch={() => setSearch(true)} onFair={() => setFairOpen(true)} onProxiCash={openProxiCash} onSports={openSportsbook} />}
       </main>
 
@@ -375,7 +425,11 @@ function Shell() {
         onOpen={() => openSupport()}
       />
 
-      <Footer onSupport={() => openSupport()} onPrivacy={() => setView({ name: 'privacy' })} />
+      <Footer
+        onSupport={() => openSupport()}
+        onPrivacy={() => setView({ name: 'privacy' })}
+        onResponsible={() => setView({ name: 'responsible' })}
+      />
       <div className="h-16 md:hidden" />
       <BottomBar
         view={view.name === 'game' ? 'game' : view.name === 'proxicash' ? 'proxicash' : view.name === 'sportsbook' ? 'sportsbook' : 'home'}
@@ -393,7 +447,11 @@ function Shell() {
                   ? openCashout()
                   : v === 'topup'
                     ? openDeposit()
-                    : home()
+                    : v === 'floatpay'
+                      ? openFloatPay()
+                      : v === 'float'
+                        ? openFloat()
+                        : home()
         }
       />
       <ChatDock onOpenRoom={() => setRoomOpen(true)} />

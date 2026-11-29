@@ -21,7 +21,16 @@ import { IconBolt, IconCheck, IconChevronLeft, IconInfo, IconShield } from '../c
  * Every number on this page is the database's: the limit, the instalments, the
  * outstanding balance and the levy. The client cannot name a limit or a fee.
  */
-export function Float({ onBack, onDeposit }: { onBack: () => void; onDeposit: () => void }) {
+export function Float({
+  onBack,
+  onDeposit,
+  onPay,
+}: {
+  onBack: () => void
+  onDeposit: () => void
+  /** The "Float Me" payment screen — pay from a phone, then borrow. */
+  onPay: () => void
+}) {
   const { refreshWallet, wallet } = useAuth()
   const [state, setState] = useState<FloatState | null>(null)
   const [loading, setLoading] = useState(true)
@@ -172,6 +181,12 @@ export function Float({ onBack, onDeposit }: { onBack: () => void; onDeposit: ()
                     className="btn-primary w-full !py-3 !text-[13px] disabled:opacity-60">
                     {busy ? 'Crediting…' : amount < 300 ? 'Choose an amount' : `Float me ${money(amount)} UGX`}
                   </button>
+
+                  {/* Borrowing is against your balance; paying in first is what
+                      raises the ladder for next time. Offered, never forced. */}
+                  <button type="button" onClick={onPay} className="btn-ghost w-full !py-2 !text-[12px]">
+                    Short on balance? Pay in from a phone first
+                  </button>
                 </>
               ) : (
                 <div className="rounded-xl border border-amber-500/25 bg-amber-500/[0.08] px-3 py-3">
@@ -179,8 +194,11 @@ export function Float({ onBack, onDeposit }: { onBack: () => void; onDeposit: ()
                   <p className="mt-1 text-[11px] leading-relaxed text-amber-200/80">
                     {state.offer.reason || 'Your account is not eligible for a float yet.'}
                   </p>
-                  <button type="button" onClick={onDeposit} className="btn-primary mt-2.5 w-full !py-2 !text-[12px]">
-                    Make a deposit instead
+                  <button type="button" onClick={onPay} className="btn-primary mt-2.5 w-full !py-2.5 !text-[12.5px]">
+                    Float me — pay in from a phone
+                  </button>
+                  <button type="button" onClick={onDeposit} className="btn-ghost mt-1.5 w-full !py-2 !text-[12px]">
+                    Pay myself instead
                   </button>
                 </div>
               )}
@@ -282,7 +300,7 @@ export function Float({ onBack, onDeposit }: { onBack: () => void; onDeposit: ()
       <p className="mt-3 text-center text-[10px] leading-relaxed text-slate-600">
         Float is credit, not cash. It cannot be withdrawn, and it is repayable from your gaming
         balance. Borrowing to keep playing is how a bad day becomes a worse one — if you are
-        borrowing to chase a loss, stop and talk to support. 18+.
+        borrowing to chase a loss, stop and talk to support. 25+.
       </p>
     </div>
   )

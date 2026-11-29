@@ -337,10 +337,33 @@ async function request(
       // good token, still fail, and have no idea why. ZENGAPAY's own message
       // names the offending IP; we keep it verbatim.
       if (isIpNotPermitted(message)) {
+        /*
+         * DO NOT PROMISE THAT WHITELISTING THIS ADDRESS WILL FIX IT.
+         *
+         * That was this message's advice, and it was wrong twice. Supabase Edge
+         * Functions run on distributed infrastructure and have NO static egress
+         * IP — Supabase says so in their own docs, and recommends an outbound
+         * proxy instead. Every invocation can leave from a different address.
+         *
+         * Two real refusals already proved it. Both came from the same /64
+         * (2a05:d01c:76e:790b::) but from different interface addresses one day
+         * apart. Adding the first to the allowlist admitted that one address and
+         * refused the next — so the operator whitelists, tests once, sees a
+         * payout succeed, and the next one fails. That is worse than a clear
+         * refusal, because it teaches them the problem is solved.
+         *
+         * The honest message names the address (so support can see it) and says
+         * plainly that whitelisting it is not a durable fix. The durable fix is
+         * a fixed egress: a small proxy or VPS with a static address, and that
+         * address allowlisted once. See docs/GO-LIVE.md 3c.
+         */
         throw new GatewayError(
           `ZENGAPAY refused this server's IP address. ${message} ` +
-            'Add this IP to the whitelist in the ZENGAPAY dashboard ' +
-            '(Settings -> Developer Settings -> IP Address(es)), then save.',
+            'This host has no fixed outbound address, so allowlisting the one ' +
+            'above is not a lasting fix — the next request may leave from a ' +
+            'different address in the same range. Payments stay blocked until ' +
+            'they are sent through a fixed-egress proxy. ' +
+            'See docs/GO-LIVE.md section 3c.',
           'PROVIDER_IP_NOT_PERMITTED',
           503,
         )

@@ -247,6 +247,8 @@ type Ctx = Persisted & {
     detail: string
     payload: Record<string, number | string>
     won: boolean
+    capped?: boolean
+    capPx?: number
   }>
   playRound: (game: GameId, wager: number, params?: Record<string, number | string>) => Promise<{
     payout: number
@@ -266,6 +268,8 @@ type Ctx = Persisted & {
     detail: string
     payload: Record<string, number | string>
     won: boolean
+    capped?: boolean
+    capPx?: number
   }>
   settleBet: (args: SettleArgs) => number
   refundBet: (game: GameId, wager: number) => void
@@ -578,6 +582,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         multiplier: settled.multiplier,
         detail: detail ?? settled.detail,
         won: settled.payout > 0,
+        // recorded on the bet, so history can show an honest "capped" note
+        capped: settled.capped === true,
         ts: Date.now(),
         nonce: started.nonce,
         clientSeed: 'server',
@@ -608,6 +614,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         detail: settled.detail,
         payload: settled.payload,
         won: settled.payout > 0,
+        capped: settled.capped === true,
+        capPx: Number(settled.cap_px ?? 0),
       }
     },
     [],

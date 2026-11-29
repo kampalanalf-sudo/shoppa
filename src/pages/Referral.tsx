@@ -299,7 +299,7 @@ export function Referral({ onBack }: { onBack: () => void }) {
       <p className="mt-3 text-center text-[10px] leading-relaxed text-slate-600">
         Rewards are a share of the profit the house keeps, credited to your gaming balance. Referring
         someone to gamble is not a way to guarantee an income — if you are talking a friend into
-        gambling to earn a reward, stop. 18+.
+        gambling to earn a reward, stop. 25+.
       </p>
     </div>
   )
