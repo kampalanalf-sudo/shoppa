@@ -248,5 +248,44 @@ check('FloatPay never reduces the outcome to a vanishing toast',
 check('FloatPay polls to a terminal answer rather than giving up early',
   /while \(!stopped\.current\)/.test(paySrc))
 
+// --------------------------------------------------- the free-spin regression --
+/*
+ * "Man have gotten 10 free spins but they aren't working."
+ * "Have refreshed and they disappeared."
+ *
+ * Three bugs produced that, and each one is the ABSENCE of something, so each
+ * check below asserts the presence of the fix in the source that would fail.
+ */
+const slotSrc = readFileSync('src/games/EngineSlot.tsx', 'utf8')
+const playSrc = readFileSync('src/lib/play.ts', 'utf8')
+const fnSrc = readFileSync('supabase/functions/play/index.ts', 'utf8')
+
+// 1. the counter must come from the database, not from useState
+check('the free-spin counter is read from the database on mount',
+  /syncFreeSpins/.test(slotSrc) && /freeSpinCounter\(id\)/.test(slotSrc) && /useEffect\(\(\) => \{ void syncFreeSpins/.test(slotSrc))
+check('and the game never invents an award locally',
+  !/setFreeSpins\(\(n\) => n \+ out\.freeSpins\)/.test(slotSrc))
+check('the spin is consumed server-side',
+  /await startFreeSpin\(id\)/.test(slotSrc))
+
+// 2. the free branch must be wrapped, or a throw wedges the machine forever
+check('the free-spin start is wrapped so a failure cannot strand the button',
+  /try \{\s*settled = await startFreeSpin\(id\)/.test(slotSrc))
+check('and a refusal clears the spinning flag',
+  /catch \(e\) \{\s*setSpinning\(false\)[\s\S]{0,320}Free spin refused/.test(slotSrc))
+check('a bad reel shape also clears it', /setSpinning\(false\)[\s\S]{0,160}unexpected reel shape/.test(slotSrc))
+
+// 3. free spins must be PAID BY THE SERVER, not by a client settle the store refuses
+check('a free spin is settled by the server', /await settleFreeSpin\(\{/.test(slotSrc))
+check('no client settle runs in real mode, free spin or paid',
+  /if \(mode !== 'real' && serverMult === null\) settleBet/.test(slotSrc))
+check('the award is written server-side in the settle request',
+  /award_free_spins/.test(fnSrc) && /p_base_bet: round\.wager_px/.test(fnSrc))
+check('the counter in the payload comes back from the database',
+  /freeSpinsHeld/.test(fnSrc))
+
+// the API must never report a lifetime award as the live count
+check('the counter defaults to zero, not undefined', /remaining: 0, awarded: 0/.test(playSrc))
+
 console.log(fails ? `\n${fails} FAILURES` : '\nall render + invariant checks passed')
 process.exit(fails ? 1 : 0)

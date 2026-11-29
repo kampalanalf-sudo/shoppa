@@ -66,6 +66,16 @@ type User = { id: string }
 const authOf = (req: Request) =>
   (req.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '').trim()
 
+/**
+ * The player's own JWT, for an RPC that must run AS THEM.
+ *
+ * `authOf` already strips the prefix, which is what `svc`'s `as` wants. This is
+ * a name because the free-spin functions read `auth.uid()` to decide whose spins
+ * these are — passing the service key would make every player's spins look like
+ * one account's, so the wrong-passing is worth not being able to make by typing.
+ */
+const asPlayer = (req: Request) => authOf(req)
+
 async function requireUser(req: Request): Promise<User | null> {
   const auth = req.headers.get('Authorization') || ''
   if (!/^Bearer\s+\S+/i.test(auth)) return null
@@ -196,6 +206,111 @@ async function floats(serverSeed: string, nonce: number, count: number): Promise
 
 // ---------------------------------------------------------------- handlers ---
 
+// ------------------------------------------------------------- free spins ---
+//
+// A free spin is a real payout on a stake that was never paid. 0034 made it a
+// row (`free_spin_rounds`) with its own start and settle functions, because the
+// client used to keep the counter in React state: it vanished on refresh, the
+// spin could wedge the machine, and the winnings were settled in the browser —
+// where the wallet correctly refuses a client-side settle and paid zero.
+//
+// Both ops below run AS THE PLAYER, so `auth.uid()` is the person spinning and
+// the database decides what is theirs. The multiplier is derived here from the
+// secret seed, exactly as a paid round's is; the player can start a spin but
+// cannot name what it pays.
+
+/** Consume one free spin and return the reels, already paid. */
+async function freeSpin(req: Request, user: { id: string }): Promise<Response> {
+  const body = (await req.json().catch(() => null)) as { game?: string } | null
+  const game = String(body?.game || '') as GameId
+  if (!isSlot(game)) return json({ error: 'free spins exist only on the slots' }, 400)
+
+  // Consume one. The database refuses when there are none, expired, or if they
+  // belong to somebody else — so a hero who calls this directly gets nothing.
+  let started: { batch: string; remaining_after: number; awarded: number; base_bet_px: number; nonce: number }
+  try {
+    started = await rpc<typeof started>('start_free_spin', { p_game: game }, asPlayer(req))
+  } catch (e) {
+    const msg = (e as Error).message || ''
+    if (/no free spins left/i.test(msg)) return json({ error: 'no free spins left' }, 409)
+    return json({ error: 'could not start a free spin' }, 502)
+  }
+
+  try {
+    const { seed } = await seedFor(user.id)
+    const fs = await floats(seed, Number(started.nonce), slotFloats(game as SlotId))
+    const spin = resolveSlotSpin(game as SlotId, fs)
+
+    // The round row is a historical record, not a stake: zero wager, settled by
+    // settle_free_spin below.
+    const round = await rpc<{ id: number }>(
+      'start_free_spin_round',
+      { p_batch: started.batch, p_game: game, p_nonce: Number(started.nonce) },
+      asPlayer(req),
+    ).catch(() => null)
+
+    return json({
+      batch: started.batch,
+      round: round?.id ?? null,
+      nonce: Number(started.nonce),
+      remaining: started.remaining_after,
+      awarded: started.awarded,
+      base_bet_px: Number(started.base_bet_px),
+      multiplier: spin.multiplier,
+      detail: spin.detail,
+      grid: spin.grid,
+    })
+  } catch (e) {
+    // The spin was already consumed above. Give it back rather than charging a
+    // player a free spin for our own failure.
+    await rpc('refund_free_spin', { p_batch: started.batch }, asPlayer(req)).catch(() => null)
+    return json({ error: (e as Error).message || 'could not resolve the spin' }, 502)
+  }
+}
+
+/**
+ * Settle a free spin.
+ *
+ * The multiplier is recomputed here from the seed rather than trusted from the
+ * request, so the amount is the server's. `settle_free_spin` applies the max-win
+ * cap and the float-session rate.
+ */
+async function freeSpinSettle(req: Request, user: { id: string }): Promise<Response> {
+  const body = (await req.json().catch(() => null)) as
+    | { game?: string; batch?: string; round?: number }
+    | null
+  if (!body?.batch) return json({ error: 'batch is required' }, 400)
+  const game = String(body.game || '') as GameId
+  if (!isSlot(game)) return json({ error: 'free spins exist only on the slots' }, 400)
+
+  const { seed } = await seedFor(user.id)
+  const roundRow = await loadRound(Number(body.round), user.id).catch(() => null)
+  const nonce = roundRow?.nonce ?? 0
+  const fs = await floats(seed, Number(nonce), slotFloats(game as SlotId))
+  const spin = resolveSlotSpin(game as SlotId, fs)
+
+  try {
+    const settled = await rpc<{
+      payout: number; multiplier: number; balance: number; capped?: boolean; cap_px?: number; remaining?: number; rate?: number
+    }>('settle_free_spin', {
+      p_batch: body.batch,
+      p_round: Number(body.round),
+      p_multiplier: spin.multiplier,
+      p_u: fs[0] ?? 0,
+      p_detail: spin.detail,
+    }, asPlayer(req))
+
+    return json({
+      ...settled,
+      grid: spin.grid,
+      detail: spin.detail,
+      remaining: Number(settled.remaining ?? 0),
+    })
+  } catch (e) {
+    return json({ error: (e as Error).message || 'could not settle the free spin' }, 502)
+  }
+}
+
 async function start(req: Request, user: { id: string }): Promise<Response> {
   const body = (await req.json().catch(() => null)) as
     | { game?: string; wager?: number; params?: Params }
@@ -210,6 +325,60 @@ async function start(req: Request, user: { id: string }): Promise<Response> {
   const wager = body.wager
   if (typeof wager !== 'number' || !Number.isInteger(wager) || wager <= 0) {
     return json({ error: 'wager must be a whole positive number of shillings' }, 400)
+  }
+
+  /*
+   * The two gates that are not about money: age and self-exclusion.
+   *
+   * They live here rather than in a trigger on `rounds`, because a trigger
+   * raises an exception and the player gets a 500 with no explanation. Here we
+   * can answer 403 with a sentence they can act on.
+   *
+   * A self-excluded player must not be able to play by calling this endpoint
+   * directly, and an under-25 account must not play at all — the age gate is
+   * deliberately BEFORE `start_round`, so no round, nonce or wager is created
+   * for a player who is not allowed to be here.
+   */
+  // Called as the PLAYER, not as service_role, so `auth.uid()` resolves and the
+  // status is about them rather than about an anonymous service account.
+  let allowed: { age_ok?: boolean; excluded?: boolean } | null = null
+  let gateError = false
+  try {
+    const res = await fetch(`${SUPABASE_URL}/rest/v1/rpc/play_status`, {
+      method: 'POST',
+      headers: {
+        apikey: SERVICE_KEY,
+        Authorization: `Bearer ${authOf(req) || ''}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+    })
+    if (!res.ok) gateError = true
+    else allowed = (await res.json()) as { age_ok?: boolean; excluded?: boolean }
+  } catch {
+    gateError = true
+  }
+
+  // A gate we cannot evaluate must not silently allow play. If the status call
+  // fails we refuse the round and ask the player to retry — the wrong way round
+  // here would mean an outage silently disables the age limit.
+  if (gateError || !allowed) {
+    return json({ error: 'We could not check your account just now. Please try again.' }, 503)
+  }
+  if (allowed.age_ok === false) {
+    return json(
+      { error: 'Gambling in Uganda is for people aged 25 and over.' },
+      403,
+    )
+  }
+  if (allowed.excluded === true) {
+    return json(
+      {
+        error:
+          'You have taken a break from playing, so playing is closed until it ends. Your balance is still yours and can be withdrawn.',
+      },
+      403,
+    )
   }
 
   /*
@@ -321,10 +490,38 @@ async function settle(req: Request, user: User): Promise<Response> {
       delivery: board.delivery === true,
     })
     try {
-      const settled = await rpc<{ payout: number; balance: number; multiplier: number; rate?: number }>(
+      const settled = await rpc<{ payout: number; balance: number; multiplier: number; rate?: number; capped?: boolean; cap_px?: number }>(
         'settle_round_server',
         { p_round: roundId, p_multiplier: spin.multiplier, p_u: fs[0] ?? 0, p_detail: spin.detail },
       )
+      /*
+       * THE AWARD IS WRITTEN HERE, not in the browser.
+       *
+       * `spin.extra.freeSpins` is what the resolver says was triggered. The old
+       * code showed that number and kept it in React state, so it was real on
+       * screen and non-existent everywhere else — which is why a refresh erased
+       * it. Writing the row in the same request that paid the spin means the
+       * counter and the award cannot disagree.
+       *
+       * Failure to write must not fail the paid spin: the win is already banked.
+       * But it must not be silent either, so it is reported in the payload and
+       * logged.
+       */
+      const awarded = Number(spin.extra?.freeSpins ?? 0)
+      if (awarded > 0) {
+        try {
+          await rpc('award_free_spins', {
+            p_user: user.id,
+            p_game: game,
+            p_count: awarded,
+            p_base_bet: round.wager_px,
+            p_trigger_round: Number(roundId),
+          })
+        } catch (e) {
+          console.error('award_free_spins failed', (e as Error).message)
+        }
+      }
+
       const rate = Number(settled.rate ?? 1)
       return json({
         round: roundId,
@@ -340,9 +537,16 @@ async function settle(req: Request, user: User): Promise<Response> {
         // choose it.
         payload: {
           ...spin.extra,
+          // the number of free spins now held, read back from the database
+          freeSpinsHeld: awarded > 0
+            ? Number(await rpc<number>(
+                'free_spins_for', { p_user: user.id, p_game: game },
+              ).catch(() => 0) ?? 0)
+            : undefined,
           grid: JSON.stringify(spin.grid),
           ...(rate < 1 ? { rate, table_multiplier: spin.multiplier } : {}),
         },
+        ...capHint(settled),
       })
     } catch (e) {
       await rpc('cancel_round', { p_round: roundId }).catch(() => null)
@@ -363,7 +567,7 @@ async function settle(req: Request, user: User): Promise<Response> {
 
   // If settling throws, the stake must not stay stranded in an open round.
   try {
-    const settled = await rpc<{ payout: number; balance: number; multiplier: number; rate?: number }>('settle_round_server', {
+    const settled = await rpc<{ payout: number; balance: number; multiplier: number; rate?: number; capped?: boolean; cap_px?: number }>('settle_round_server', {
       p_round: roundId,
       p_multiplier: outcome.multiplier,
       p_u: outcome.u,
@@ -384,6 +588,7 @@ async function settle(req: Request, user: User): Promise<Response> {
         ...(outcome.payload ?? {}),
         ...(rate < 1 ? { rate, table_multiplier: outcome.multiplier } : {}),
       },
+      ...capHint(settled),
     })
   } catch (e) {
     await rpc('cancel_round', { p_round: roundId }).catch(() => null)
@@ -427,7 +632,8 @@ async function reveal(req: Request, user: User): Promise<Response> {
       if (picks.length === 0) return json({ error: 'reveal at least one tile first' }, 400)
       const mult = minesMultiplier(mines, picks.length)
       const settled = await settleBoard(roundId, mult, `${mines} mines · ${picks.length} gems`)
-      return json({ ...settled, game, busted: false, mines, picks, done: true, ...(await rateHint(roundId)) })
+      return json({ ...settled, game, busted: false, mines, picks, done: true,
+                    ...capHint(settled), ...(await rateHint(roundId)) })
     }
 
     if (!Number.isInteger(stepping) || stepping < 0 || stepping >= MINE_GRID) {
@@ -502,8 +708,18 @@ async function rateHint(roundId: string | number): Promise<Record<string, number
   return rate === null ? {} : { rate }
 }
 
+/**
+ * `{ capped, cap_px }` when the round hit the max-win ceiling.
+ *
+ * The board animates the multiplier the player rolled; the money stops at the
+ * cap. Saying so is the difference between a limit and a cheat, so the screen is
+ * told explicitly rather than being left to notice the payout did not match.
+ */
+const capHint = (settled: { capped?: boolean; cap_px?: number }) =>
+  settled.capped ? { capped: true, cap_px: Number(settled.cap_px ?? 0) } : {}
+
 const settleBoard = (roundId: number, multiplier: number, detail: string) =>
-  rpc<{ payout: number; balance: number; multiplier: number }>('settle_board_round', {
+  rpc<{ payout: number; balance: number; multiplier: number; capped?: boolean; cap_px?: number }>('settle_board_round', {
     p_round: roundId,
     p_multiplier: multiplier,
     p_detail: detail,
@@ -526,6 +742,8 @@ Deno.serve(async (req) => {
     if (op === 'start') return await start(req, user)
     if (op === 'settle') return await settle(req, user)
     if (op === 'reveal') return await reveal(req, user)
+    if (op === 'free-spin') return await freeSpin(req, user)
+    if (op === 'free-spin-settle') return await freeSpinSettle(req, user)
     return json({ error: 'unknown operation' }, 400)
   } catch (e) {
     return json({ error: (e as Error).message || 'that request failed' }, 502)

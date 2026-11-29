@@ -38,6 +38,8 @@ export type BetRecord = {
   multiplier: number
   detail: string
   won: boolean
+  /** The win hit the max-win ceiling; `payout` is less than the multiplier implies. */
+  capped?: boolean
   ts: number
   /** Verifiable round data. */
   nonce?: number

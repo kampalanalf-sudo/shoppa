@@ -202,9 +202,19 @@ ok('the Bearer header is built from a de-prefixed value, so it cannot double up'
   /Authorization: `Bearer \$\{\(init\?\.as \|\| SERVICE_KEY\)\.replace\(\/\^Bearer\\s\+\/i, ''\)\}/.test(PLAY))
 
 // The identity has to reach the RPC, or every spin is "not authenticated" again.
+//
+// This used to count `authOf(req)` occurrences against a literal 3, which broke
+// the moment a fourth authenticated RPC (a free spin) was added — a test that
+// fails for a good change teaches people to edit the test. What matters is that
+// every `start_*_round` call is passed an identity, so walk the calls themselves.
+// Slice the source around each start-round RPC and look at what it is passed.
+// Structural, not a count: adding an authenticated call must not break this.
+const startSlices = [...PLAY.matchAll(/'start_round'|'start_board_round'/g)].map((m) =>
+  PLAY.slice(m.index ?? 0, (m.index ?? 0) + 700).split(/\n\s*\n/)[0],
+)
+ok('there are start-round calls to check', startSlices.length >= 3)
 ok('every start-round call passes the caller identity',
-  (PLAY.match(/'start_round'|'start_board_round'/g) || []).length === 3 &&
-  (PLAY.match(/authOf\(req\)/g) || []).length === 3)
+  startSlices.length > 0 && startSlices.every((sl) => /authOf\(req\)|asPlayer\(req\)/.test(sl)))
 
 /*
  * ...and prove it on real inputs, not just on the source text. The old code
@@ -223,6 +233,33 @@ for (const [header, label] of [
   ok(`the header is built once for ${label}`, /^Bearer \S+$/.test(out) && !/Bearer\s+Bearer/i.test(out), out.replace(/eyJ.*/, 'eyJ…'))
 }
 ok('no header falls back to the service key, still singly prefixed', asBearer(stripBearer('')) === 'Bearer SERVICE')
+
+// ------------------------------------------------------------- the max-win cap --
+/*
+ * Stakes are capped at 100,000 but wins were not: a 450x target on a maximum
+ * stake is a 45,000,000 UGX payout from one spin, against a float of 10,000,000.
+ * 0028 caps a round's payout at a multiple of the stake and says so on the round.
+ *
+ * Checked here because the cap has to exist on BOTH settle paths. A cap on the
+ * arcade settle and not the board settle is how a player finds the game that
+ * still pays uncapped.
+ */
+const CAP_SQL = readFileSync('supabase/migrations/0028_max_win_cap.sql', 'utf8')
+
+ok('the cap is a stored setting, not a constant in code',
+  /create table if not exists payout_limits/.test(CAP_SQL) && /max_win_multiple/.test(CAP_SQL))
+ok('the cap defaults to 50x and is bounded',
+  /max_win_multiple numeric not null default 50 check \(max_win_multiple >= 1 and max_win_multiple <= 10000\)/.test(CAP_SQL))
+ok('the cap is applied in the arcade settle path',
+  /v_cap := public\.max_win_px\(v_round\.wager_px\);/.test(CAP_SQL.split('settle_board_round')[0]))
+ok('and in the board settle path too',
+  /v_cap := public\.max_win_px\(v_round\.wager_px\);/.test(CAP_SQL.split('create or replace function public.settle_board_round')[1] ?? ''))
+ok('a capped round says so, rather than silently paying less',
+  /'capped', v_capped/.test(CAP_SQL) && /capped at %sx/.test(CAP_SQL))
+ok('the multiplier is left alone, so the board still animates what was rolled',
+  /set payout_px = v_payout, multiplier = v_mult/.test(CAP_SQL))
+ok('the ledger records that a round was capped',
+  /'capped', v_capped/.test(CAP_SQL))
 
 if (fails.length) {
   console.error(`\n${fails.length} spin rule(s) broken:\n  ${fails.join('\n  ')}`)

@@ -241,8 +241,8 @@ grant execute on function public.float_session_rtp() to authenticated, service_r
 revoke all on function public.set_float_session_rtp(numeric) from public, anon, authenticated;
 grant execute on function public.set_float_session_rtp(numeric) to service_role;
 
-revoke all on function public.game_edge() from public, anon;
-grant execute on function public.game_edge() to authenticated, service_role;
+revoke all on function public.game_edge(text) from public, anon;
+grant execute on function public.game_edge(text) to authenticated, service_role;
 
 revoke all on function public.payout_scale(text) from public, anon;
 grant execute on function public.payout_scale(text) to authenticated, service_role;
