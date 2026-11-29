@@ -37,6 +37,26 @@ const SHIM = `
   create or replace function uuid_generate_v4() returns uuid
   language sql volatile as $$ select gen_random_uuid() $$;
 
+  -- pgcrypto's gen_random_bytes is not in this build either. The real one reads
+  -- the OS CSPRNG; this one reads md5 of a row counter, which is fine for a test
+  -- database and would not be fine for a seed. Nothing here is a secret: the
+  -- assertions are about gates, balances and row counts.
+  create or replace function gen_random_bytes(n integer) returns bytea
+  language plpgsql volatile as $$
+    declare v_out bytea := ''::bytea;
+    begin
+      while length(v_out) < n loop
+        v_out := v_out || convert_to(md5(gen_random_uuid()::text), 'UTF8');
+      end loop;
+      return substring(v_out from 1 for n);
+    end $$;
+
+  -- and digest(), which 0020 uses to hash the server seed. Same reasoning: the
+  -- algorithm is sha256 here, so hashes are consistent within the test run.
+  -- (PGlite's sha256 is reached through its own digest-free path below.)
+  create or replace function digest(data text, algo text) returns bytea
+  language sql immutable as $$ select sha256(coalesce(data, '')::bytea) $$;
+
   -- pg_cron schedules jobs on a real server. Here the calls are recorded and
   -- no-op, because what is being tested is the SQL around them, not the timer.
   create schema if not exists cron;
