@@ -316,8 +316,16 @@ async function health(): Promise<Response> {
         detail: ip.allowed
           ? 'this server\'s IP is whitelisted for transfers'
           : `ZENGAPAY refuses this server${ip.ip ? ` (${ip.ip})` : ''}. ` +
-            'Add that IP in Settings -> Developer Settings -> IP Address(es). ' +
-            'Deposits still work; payouts will fail until it is added.',
+            /*
+             * "Add that IP" was the old advice and it cannot hold: this host has
+             * no static egress address, so the address that was refused is not
+             * the address the next request uses. Say that here rather than send
+             * an operator round the same loop a third time.
+             */
+            'This host has no fixed outbound address, so whitelisting the ' +
+            'address above is not a lasting fix. Payouts stay blocked until ' +
+            'outbound calls go through a fixed-egress proxy. ' +
+            'Deposits still work; withdrawals will keep failing.',
       })
     }
   }

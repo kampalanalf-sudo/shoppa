@@ -297,16 +297,37 @@ This IP is NOT unauthorized to access the /transfers endpoint on your account.
 ```
 
 Note ZENGAPAY's own wording ("NOT unauthorized"). **The fix is not a new
-token** — rotating a working token changes nothing. Add the address the message
-names to *Settings → Developer Settings → IP Address(es)*, comma-separated, and
-save. The admin health screen reads `/v1/account` (whitelisted identically to
-`/v1/transfers`) and reports the result as **Withdrawals (payout IP whitelist)**,
-so you can confirm the fix without attempting a real payout.
+token** — rotating a working token changes nothing.
 
-Supabase egress addresses are not stable across all plans, and this project has
-already been refused once — **re-check after any platform network change.** A
-deposit succeeding is not evidence that the IP is allowed, because collections
-are not whitelisted.
+**Allowlisting the address in the message does not work, and this has now been
+proved twice.** Supabase Edge Functions run on distributed infrastructure and
+have *no static egress IP*; Supabase's own documentation says so and recommends
+an outbound proxy instead. Every invocation can leave from a different address.
+
+Two real refusals, one day apart, came from the same /64 but different interface
+addresses:
+
+| Date | Address |
+|---|---|
+| earlier | `2a05:d01c:76e:790b:6ec9:17e9:af8a:6396` |
+| 2026-11-14 | `2a05:d01c:76e:790b:5e8b:372c:178b:c235` |
+
+Same `/64` (`2a05:d01c:76e:790b::/64`), different host. Whitelisting the first
+admitted that address and refused the second. The trap is that the *first* payout
+after a whitelist change succeeds, which reads as "fixed" — and the next one
+fails.
+
+If the provider's form accepts CIDR, allowlisting `2a05:d01c:76e:790b::/64` is a
+reasonable stopgap: it covers the current egress block, and it is exactly the kind
+of window that is itself a risk, so treat it as temporary. The durable fix is a
+fixed egress — a small always-on proxy or VPS with a static address, called from
+the Edge Function — and that one address allowlisted once.
+
+The admin health screen still reads `/v1/account` (whitelisted identically to
+`/v1/transfers`) and reports **Withdrawals (payout IP whitelist)**. Because the
+egress address moves, a green result is evidence that *this* invocation's address
+was allowed, not that the next one will be. A deposit succeeding is not evidence
+at all, because collections are not whitelisted.
 
 ### 3d. No store product, no per-product email matching
 
