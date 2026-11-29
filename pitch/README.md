@@ -152,32 +152,26 @@ store one. Until the existing 17 add theirs, the age gate is still effectively
 the checkbox for them — which is why requiring a date of birth in the app, not
 just accepting it, is the next piece of work.
 
-**Drift found between the repo and production, unrelated to 0029:**
+**Drift: the migration history table is not the schema.**
 
-| Repo | Live | Consequence |
-|---|---|---|
-| `0027_player_sessions.sql` | absent | session address recording is not deployed |
-| `0028_max_win_cap.sql` | absent from history, **present in the schema** | see below |
-| — | `cashout_gates_remove_age_and_phone` | live cashout has no age or phone gate |
+Both migrations I reported as "missing from production" turned out to be
+deployed. 0027 and 0028 are absent from
+`supabase_migrations.schema_migrations` — so `list_migrations` omits them — but
+the schema has both:
 
-**Correction, and it matters.** I first reported that the 50× win cap was not
-enforced in production. That was wrong. 0028 is not in the migration *history*
-table, so `list_migrations` does not show it — but it was applied by another
-route and the schema has it: `payout_limits` exists with
-`max_win_multiple = 50`, `max_win_px()`, `max_win_multiple()` and
-`set_max_win_multiple()` all exist, and both live settle functions compute
-`v_cap := public.max_win_px(v_round.wager_px)`, clamp to it, and record
-`capped`. Verified live: the cap computes to 50,000 on a 1,000 stake and
-5,000,000 on the 100,000 maximum, and 0 of 41 settled rounds exceed it (largest
-payout so far: 1,504 on a 100 stake).
+| Migration | In history | Actually live | Evidence |
+|---|---|---|---|
+| `0027_player_sessions` | no | **yes** | `security_settings` + `player_sessions` tables, all 5 functions, `cron.job` row `purge_session_addresses`, and 3 recorded rows (2 sign-ins, 3 with IP) |
+| `0028_max_win_cap` | no | **yes** | `payout_limits` with `max_win_multiple = 50`, `max_win_px()`/`max_win_multiple()`/`set_max_win_multiple()`, and both settle functions clamping to `max_win_px()`; 0 of 41 settled rounds exceed the cap |
 
-The lesson is the general one: a migration missing from the history table is
-evidence that the history is incomplete, not evidence that the change is
-missing. Check `information_schema` and `pg_proc`, not the history listing.
+A missing history row means the history is incomplete, not that the change is
+missing. Read `information_schema` and `pg_proc`.
 
-The remaining real drift is `0027` (session addresses) — that one does look
-genuinely undeployed, and it holds the privacy disclosure in
-`src/pages/Privacy.tsx` together.
+**One genuine drift remains, and it is the other direction:** the live database
+has a `cashout_gates_remove_age_and_phone` migration this repo does not contain.
+Live `request_cashout` therefore has no age or phone gate. Given the age gate now
+lives in `float_offer()` and the play path, and the 25+ requirement is legal, the
+live cashout path should be checked before the next payout run.
 
 ### How the database is tested
 
