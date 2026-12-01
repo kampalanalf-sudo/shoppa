@@ -376,11 +376,19 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
             <>
               {credited ? (
                 <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.08] px-3 py-3 text-center">
+                  {/*
+                    The credited figure is the server's, never the requested one:
+                    an operator credits what the statement shows, and telling the
+                    player their own number back would hide a shortfall.
+                  */}
                   <p className="flex items-center justify-center gap-1.5 text-[13px] font-bold text-emerald-300">
-                    <IconCheck size={14} /> Payment matched — UGX {money(credited.amount_ugx)} credited
+                    <IconCheck size={14} /> Payment matched — {money(credited.credited_px ?? 0)} PX credited
                   </p>
                   <p className="mt-1 text-[11px] text-slate-400">
-                    Reference {credited.code}. Your balance has been updated.
+                    {credited.credited_px
+                      ? `UGX ${money(Math.round(credited.credited_px / 10))}`
+                      : `UGX ${money(credited.amount_ugx)}`}
+                    {' · '}reference {credited.code}. Your balance has been updated.
                   </p>
                   <button
                     type="button"
