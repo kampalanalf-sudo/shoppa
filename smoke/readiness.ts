@@ -166,11 +166,11 @@ check('the client can call it', /'\/api\/session': 'pay\?op=session'/.test(read(
 // "Float Me" link has to open the payer's screen directly.
 const panel = read('src/pages/Deposit.tsx')
 check('a blocked deposit states the requirement up front',
-  /minimum deposit is UGX/i.test(panel) && /mobile money number/i.test(panel))
+  /smallest merchant deposit is UGX/i.test(panel) && /Amount \(UGX\)/.test(panel))
 check('the deposit button is not disabled for a form problem, only while sending',
   /disabled=\{busy\}/.test(panel))
 check('a blocked deposit sets an error instead of doing nothing',
-  /setError\(`The minimum deposit is/.test(panel))
+  /setError\(`The smallest merchant deposit is/.test(panel))
 
 // ------------------------------- a confirmed top-up must reach the screen --
 // A real UGX 600 deposit completed on 2026-11-28 (order TOP-MWZSSJUU): the
@@ -182,8 +182,40 @@ check('the store adopts the server wallet balance',
   /stateRef\.current\.balance === server/.test(store) || /balance: server/.test(store))
 check('and it reads the balance from the server row, not a local seed',
   /serverWallet\.balance_px/.test(store))
-check('the deposit page refreshes after a completed payment',
-  /poll\.state === 'completed'[\s\S]{0,120}refreshWallet\(\)/.test(read('src/pages/Deposit.tsx')))
+check('the deposit page refreshes once the payment is matched',
+  /status === 'credited'[\s\S]{0,200}refreshWallet\(\)/.test(read('src/pages/Deposit.tsx')))
+
+// --------------------------- the merchant-code rail cannot credit by itself --
+// The gateway called us back. A merchant code calls nobody, so a deposit is a
+// line on a statement that a person has to read. That makes the crediting
+// function the money printer, and the only thing standing between a player and
+// it is the grant: service_role, never authenticated.
+const sql37 = read('supabase/migrations/0037_merchant_deposits.sql')
+  .split('\n').map((l: string) => l.replace(/--.*$/, '')).join('\n')
+check('the crediting function is revoked from every browser role',
+  /revoke all on function public\.mark_merchant_deposit_paid[\s\S]{0,200}from public, anon, authenticated/.test(sql37))
+check('and granted to service_role alone',
+  /grant execute on function public\.mark_merchant_deposit_paid[\s\S]{0,160}to service_role/.test(sql37))
+check('the reversal is equally out of reach',
+  /revoke all on function public\.reverse_merchant_deposit[\s\S]{0,160}from public, anon, authenticated/.test(sql37))
+check('a credit needs the statement reference, not just the deposit code',
+  /an MTN reference is required to credit a deposit/.test(sql37))
+check('one statement line cannot pay two accounts',
+  /already paid another deposit/.test(sql37) && /mtn_reference/.test(sql37))
+check('the deposit tables are read-only to a browser',
+  /grant select on merchant_deposits to authenticated/.test(sql37) &&
+  /grant select on merchant_credits to authenticated/.test(sql37))
+check('the merchant code lives in settings, so it is not baked into a bundle',
+  /merchant_pay_code text not null default '19183723'/.test(sql37))
+check('the app reads the code from the database rather than hardcoding it',
+  /rpc\('merchant_pay_details'\)/.test(read('src/lib/deposits.ts')))
+check('the deposit screen says the credit is not automatic',
+  /not automatically|credited when we match/i.test(panel))
+check('the player has no path to the crediting function in the client',
+  !/mark_merchant_deposit_paid|reverse_merchant_deposit/.test(read('src/lib/deposits.ts').split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')))
+check('the console reaches it through admin-ops, where the admin is checked',
+  /op === 'deposits'/.test(read('supabase/functions/admin-ops/index.ts')) &&
+  /credit_deposit/.test(read('supabase/functions/admin-ops/index.ts')))
 
 // ------------------------------- the cashout gates the owner asked for ----
 // Comments in this migration name the gates it removed, so strip them before

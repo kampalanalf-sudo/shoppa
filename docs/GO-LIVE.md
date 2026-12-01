@@ -348,6 +348,55 @@ egress address moves, a green result is evidence that *this* invocation's addres
 was allowed, not that the next one will be. A deposit succeeding is not evidence
 at all, because collections are not whitelisted.
 
+### 3c-bis. Taking deposits while ZENGAPAY is down — the MTN merchant code
+
+The gateway refuses this server's egress address (3c). A proxy is the durable fix
+and is not in place yet, so the collection rail is a **merchant code** instead.
+
+| What | Where |
+|---|---|
+| Merchant code | `19183723` (MTN) |
+| Read by the app from | `gaming_settings.merchant_pay_code` |
+| Turn the route off | `update gaming_settings set merchant_pay_enabled = false;` |
+| Operator queue | `https://floatbet.space/#admin/deposits` |
+
+**A merchant payment has no callback.** Nothing tells the server money arrived.
+So no deposit is credited automatically, ever — an operator reads the MTN
+statement, finds the player's 8-character reference, and releases it from
+`#admin/deposits`. This is not a temporary gap to be optimised away: crediting on
+the player's word is an unlimited money printer.
+
+The daily loop:
+
+1. The player taps **Deposit → Pay MTN code**, enters an amount, and gets a
+   reference like `K7QP2M4X`. The screen tells them to quote it as the payment
+   reason.
+2. They dial `*165#` → Pay merchant → `19183723` → amount → the reference.
+3. The operator opens `#admin/deposits`, matches the reference on the statement,
+   types **the MTN transaction id** and **the amount actually sent**, and credits.
+   The player's screen flips on its own within ten seconds.
+
+Guard rails, and why each one exists:
+
+* **The MTN transaction id is required.** Without it a credit can never be
+  audited against a statement. The database refuses a credit that has none.
+* **One transaction id, one account.** A unique index rejects a second credit
+  using the same statement line, whichever path tries it.
+* **The amount is the statement's, not the request's.** People round up. The
+  difference between requested and paid is written to the ledger, so a run of
+  over-credits is visible rather than deniable.
+* **A mistake is reversed, not deleted.** Reversal asks for a reason, records
+  how much was recovered, and states any shortfall the player had already played.
+* **The credit function is `service_role` only.** A player cannot reach it; the
+  browser cannot reach it. `admin-ops` calls it after checking `is_admin`.
+
+Minimum is 1,000 UGX, maximum 5,000,000 UGX per payment, two open references per
+player, 72-hour expiry, 10 PX per shilling — the same peg as every other deposit.
+
+**Before switching the gateway back on**, leave this route enabled for a few days
+alongside it. Two rails that both work is the correct end state for a market
+where mobile money fails often; one rail that works is a single point of failure.
+
 ### 3d. No store product, no per-product email matching
 
 ZENGAPAY has no hosted-store cart. Two consequences, both simplifications:
@@ -507,7 +556,8 @@ update profiles set is_admin = true where id = (
 );
 ```
 
-Then open `https://shoppa-sigma.vercel.app/#admin/parked`.
+Then open `https://floatbet.space/#admin/parked` (parked gateway payments) or
+`https://floatbet.space/#admin/deposits` (the merchant-code queue).
 
 Verify it took:
 

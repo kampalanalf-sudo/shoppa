@@ -22,6 +22,90 @@ import { api } from './api'
 import { supabase } from './supabase'
 import { SUPABASE_ANON_KEY, SUPABASE_FUNCTIONS_URL } from './backend'
 
+// ----------------------------------------------------- merchant deposits -----
+//
+// The rail that works when the gateway does not.
+//
+// A merchant code has no callback. Nothing tells this app that money arrived, so
+// nothing here may claim that it did. What the player gets is the code to pay
+// into, an amount, and a reference they must quote; what they get back is the
+// honest state of their request until a person has matched the payment on the
+// MTN statement and released it.
+//
+// Which means: no optimistic balance, no "credited" toast without a server value,
+// and no path from this file to the crediting function. `mark_merchant_deposit_paid`
+// is executable by `service_role` alone — the console calls it from `admin-ops`,
+// where the admin's identity is checked against `profiles.is_admin`.
+
+export type MerchantDetails = {
+  enabled: boolean
+  code: string
+  account_name: string
+  network: string
+  min_ugx: number
+  max_ugx: number
+}
+
+export type MerchantDeposit = {
+  code: string
+  amount_ugx: number
+  status: 'awaiting_payment' | 'credited' | 'cancelled' | 'reversed'
+  created_at: string
+  expires_at: string
+  credited_px?: number
+  credited_at?: string | null
+}
+
+/** Where to pay. Read from `gaming_settings`, so the code is not baked into a bundle. */
+export async function merchantPayDetails(): Promise<MerchantDetails | null> {
+  if (!supabase) return null
+  const { data, error } = await supabase.rpc('merchant_pay_details')
+  if (error || !data) return null
+  return data as MerchantDetails
+}
+
+/** Get a reference to quote when paying. Two open at a time, enforced in the database. */
+export async function createMerchantDeposit(amountUgx: number): Promise<MerchantDeposit> {
+  if (!supabase) throw new Error('Backend is not configured.')
+  const { data, error } = await supabase.rpc('create_merchant_deposit', {
+    p_amount_ugx: Math.round(amountUgx),
+  })
+  if (error) throw new Error(friendly(error.message))
+  return data as MerchantDeposit
+}
+
+/** The live request, so a returning player sees the reference they already have. */
+export async function myMerchantDeposit(): Promise<MerchantDeposit | null> {
+  if (!supabase) return null
+  const { data } = await supabase.rpc('my_merchant_deposit')
+  const body = data as { live: boolean } & MerchantDeposit
+  if (!body?.live) return null
+  return body
+}
+
+/**
+ * The state of one request.
+ *
+ * Read straight from the table rather than a function: RLS already limits a
+ * player to their own rows, and the screen needs the credited amount once it is
+ * released, which the "live" helper deliberately does not return.
+ */
+export async function merchantDepositStatus(code: string): Promise<MerchantDeposit | null> {
+  if (!supabase) return null
+  const { data } = await supabase
+    .from('merchant_deposits')
+    .select('code, amount_ugx, status, created_at, expires_at, credited_px, credited_at')
+    .eq('code', code.trim().toUpperCase())
+    .maybeSingle()
+  return (data as MerchantDeposit | null) ?? null
+}
+
+export async function cancelMerchantDeposit(code: string): Promise<void> {
+  if (!supabase) throw new Error('Backend is not configured.')
+  const { error } = await supabase.rpc('cancel_merchant_deposit', { p_code: code })
+  if (error) throw new Error(friendly(error.message))
+}
+
 // -------------------------------------------------------------- deposits -----
 
 export type DepositRequest = {

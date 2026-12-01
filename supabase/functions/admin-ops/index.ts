@@ -424,6 +424,10 @@ type ActionBody = {
   cashoutId?: string
   status?: 'paid' | 'failed' | 'cancelled'
   reference?: string
+  /** merchant deposits: the player's reference code, e.g. 'K7QP2M4X' */
+  depositCode?: string
+  /** merchant deposits: what the admin actually read off the statement, in UGX */
+  amountUgx?: number
 }
 
 async function actions(req: Request, admin: string): Promise<Response> {
@@ -555,12 +559,64 @@ async function actions(req: Request, admin: string): Promise<Response> {
         return json({ ok: true, status: body.status })
       }
 
+      /* ------------------------------------------------- merchant deposits ---
+       *
+       * The only manual money in the system. There is no callback on a merchant
+       * code, so this is the moment a deposit becomes real — which means the two
+       * things that must be in the request are the two things a person can get
+       * wrong: WHICH payment (the player's reference code) and HOW MUCH (the
+       * figure on the statement).
+       *
+       * `amountUgx` is deliberately allowed to differ from what was requested.
+       * People round up. Refusing the credit would leave real money uncounted;
+       * silently using the requested amount would credit the wrong figure. So it
+       * is taken as read from the statement and the difference is recorded.
+       */
+      case 'credit_deposit': {
+        const code = typeof body.depositCode === 'string' ? body.depositCode.trim().toUpperCase() : ''
+        if (!/^[A-Z0-9]{8}$/.test(code)) return json({ error: 'invalid deposit reference' }, 400)
+
+        const ref = typeof body.reference === 'string' ? body.reference.trim() : ''
+        if (ref.length < 3) {
+          // No statement reference = no way to prove this payment exists later.
+          return json({ error: 'the MTN transaction reference from the statement is required' }, 400)
+        }
+
+        const ugx = body.amountUgx === undefined ? null : Math.trunc(Number(body.amountUgx))
+        if (ugx !== null && (!Number.isFinite(ugx) || ugx <= 0)) {
+          return json({ error: 'amountUgx must be a positive whole number of shillings' }, 400)
+        }
+        // 10 PX per shilling, and the guard is about a fat finger: the merchant
+        // ceiling is 5,000,000 UGX, so anything near it is worth a second look.
+        if (ugx !== null && ugx > 20_000_000) {
+          return json({ error: 'that is larger than any merchant payment — check the statement' }, 400)
+        }
+
+        const result = await runRpc('mark_merchant_deposit_paid', {
+          p_code: code, p_admin: admin, p_mtn_reference: ref, p_amount_ugx: ugx,
+          p_admin_note: (body.reason || '').trim() || null,
+        })
+        return json({ ok: true, deposit: result })
+      }
+
+      case 'reverse_deposit': {
+        const code = typeof body.depositCode === 'string' ? body.depositCode.trim().toUpperCase() : ''
+        if (!/^[A-Z0-9]{8}$/.test(code)) return json({ error: 'invalid deposit reference' }, 400)
+        const reason = (body.reason || '').trim()
+        if (reason.length < 8) return json({ error: 'a reason is required to reverse a credit' }, 400)
+
+        const result = await runRpc('reverse_merchant_deposit', {
+          p_code: code, p_admin: admin, p_reason: reason,
+        })
+        return json({ ok: true, deposit: result })
+      }
+
       default:
         return json({ error: 'unknown action' }, 400)
     }
   } catch (e) {
     const message = (e as Error).message || ''
-    if (/not an admin|suspended|cannot|below zero|requires|must/i.test(message)) {
+    if (/not an admin|suspended|cannot|below zero|requires|must|already|no deposit|cancelled|only a credited/i.test(message)) {
       return json({ error: message }, 409)
     }
     console.error('admin action failed', body.action, message)
@@ -755,6 +811,34 @@ async function players(url: URL): Promise<Response> {
 
 // ---------------------------------------------------------------- parked ---
 
+// ------------------------------------------------------- merchant deposits --
+
+/**
+ * The queue an operator works through: every reference waiting for a statement
+ * line, oldest first.
+ *
+ * The player's phone is included because a statement shows a number, not a
+ * username — without it the operator is matching by amount and hope.
+ */
+async function depositQueue(url: URL): Promise<Response> {
+  const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 500)
+  const db = svc()
+
+  const { data, error } = await db.rpc('merchant_deposit_queue', { p_limit: limit })
+  if (error) return json({ error: 'could not load the deposit queue' }, 502)
+
+  // What has already been credited, so a revised statement can be checked
+  // against the record rather than the memory of whoever was on shift.
+  const { data: recent } = await db
+    .from('merchant_deposits')
+    .select('code,user_id,amount_ugx,credited_px,mtn_reference,credited_at,status')
+    .in('status', ['credited', 'reversed'])
+    .order('credited_at', { ascending: false })
+    .limit(limit)
+
+  return json({ rows: data ?? [], recent: recent ?? [] })
+}
+
 async function parkedList(url: URL): Promise<Response> {
   const status = url.searchParams.get('status') || 'pending'
   if (!['pending', 'completed', 'failed'].includes(status)) {
@@ -885,6 +969,7 @@ Deno.serve(async (req) => {
       if (op === 'sessions') return await sessions(url)
       if (op === 'floats') return await floats(url)
       if (op === 'parked') return await parkedList(url)
+      if (op === 'deposits') return await depositQueue(url)
       return json({ error: 'unknown operation' }, 400)
     }
 
