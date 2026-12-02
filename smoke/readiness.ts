@@ -262,6 +262,19 @@ check('the parser reads the payer name a till message actually carries',
   /extractPayerName/.test(smsMjs) && /payerName/.test(smsMjs))
 check('the parser is tested against the real pasted message',
   /ALFRED IDUSSO/.test(read('supabase/test/sms_deposits.test.mjs')))
+/*
+ * A wrong column name in a select() is invisible until it runs, and here it
+ * would silently disable the off-switch. The relay and the admin screen must
+ * name the columns the migration actually creates.
+ */
+const relaySrc = read('supabase/functions/sms-relay/index.ts')
+check('the relay reads the merchant code from the column that exists',
+  /merchant_pay_code/.test(relaySrc) && !/select\('merchant_code/.test(relaySrc))
+check('the relay refuses when it cannot read the settings, rather than guessing',
+  /settingsError/.test(relaySrc) && /could not read settings/.test(relaySrc))
+check('the migration creates merchant_pay_code, which is what the relay names',
+  /merchant_pay_code/.test(sql37))
+
 check('a name alone is never enough to credit',
   /matched by name only — a name is not proof/.test(sql38))
 

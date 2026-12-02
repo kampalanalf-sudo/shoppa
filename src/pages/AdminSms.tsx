@@ -35,7 +35,7 @@ type Settings = {
   sms_auto_credit: boolean
   sms_max_credit_px: number
   sms_daily_credit_px: number
-  merchant_code: string | null
+  merchant_pay_code: string | null
 }
 
 /**
@@ -192,7 +192,7 @@ export function AdminSms({ onHome }: { onHome: () => void }) {
           </span>
           <span className="num">ceiling UGX {money(Math.round((settings.sms_max_credit_px ?? 0) / 10))}/message</span>
           <span className="num">daily UGX {money(Math.round((settings.sms_daily_credit_px ?? 0) / 10))}</span>
-          {settings.merchant_code && <span className="num">code {settings.merchant_code}</span>}
+          {settings.merchant_pay_code && <span className="num">code {settings.merchant_pay_code}</span>}
         </div>
       )}
 

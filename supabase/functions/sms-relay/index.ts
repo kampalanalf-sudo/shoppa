@@ -118,10 +118,26 @@ Deno.serve(async (req) => {
   // The merchant code is configuration, not a constant, so it is read rather
   // than hard-coded — and it is passed to the parser so the parser never
   // mistakes it for the payer's number.
-  const { data: settings } = await admin
+  /*
+   * The live column is `merchant_pay_code`, not `merchant_code`. Getting this
+   * wrong is not a cosmetic bug: the query errors, `settings` comes back null,
+   * and the off-switch below is skipped entirely — so turning SMS deposits OFF
+   * would have done nothing, which is the one control an operator reaches for
+   * when money is going wrong.
+   *
+   * The switch is therefore read in its own query. If it cannot be read, the
+   * relay refuses rather than guessing: an unreadable kill switch must fail
+   * safe, and a 500 asks the phone to retry rather than dropping the message.
+   */
+  const { data: settings, error: settingsError } = await admin
     .from('gaming_settings')
-    .select('merchant_code, sms_deposit_enabled')
+    .select('merchant_pay_code, sms_deposit_enabled')
     .maybeSingle()
+
+  if (settingsError) {
+    console.error('sms-relay: could not read settings', settingsError.message)
+    return json({ error: 'could not read settings' }, 500)
+  }
 
   if (settings && settings.sms_deposit_enabled === false) {
     // Still recorded, so turning the feature off does not lose the message and an
@@ -137,7 +153,7 @@ Deno.serve(async (req) => {
     return json({ status: 'rejected', reason: 'sms deposits are switched off' })
   }
 
-  const parsed = parseMtnSms(text, settings?.merchant_code ?? undefined)
+  const parsed = parseMtnSms(text, settings?.merchant_pay_code ?? undefined)
 
   const { data, error } = await admin.rpc('record_sms_payment', {
     p_mtn_reference: parsed.reference,

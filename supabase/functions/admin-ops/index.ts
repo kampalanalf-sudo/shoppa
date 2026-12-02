@@ -935,7 +935,7 @@ async function smsQueue(url: URL): Promise<Response> {
   // empty queue beside a relay that is quietly turning everything away.
   const { data: settings } = await db
     .from('gaming_settings')
-    .select('sms_deposit_enabled,sms_auto_credit,sms_max_credit_px,sms_daily_credit_px,merchant_code')
+    .select('sms_deposit_enabled,sms_auto_credit,sms_max_credit_px,sms_daily_credit_px,merchant_pay_code')
     .maybeSingle()
 
   return json({ rows: data ?? [], recent: recent ?? [], settings: settings ?? null })
