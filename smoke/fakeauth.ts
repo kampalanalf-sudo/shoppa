@@ -148,6 +148,24 @@ export const supabase: any = {
         error: null,
       }
     }
+    // The deposit screen's two new calls. Without these the fall-through below
+    // returns the number 15000, the page treats it as "no details yet" and the
+    // merchant code never paints — which is why the signed-in render check for
+    // this route started failing the moment the rail changed.
+    if (fn === 'merchant_pay_details') {
+      return {
+        data: {
+          enabled: true,
+          code: '19183723',
+          account_name: 'FloatBet',
+          network: 'MTN',
+          min_ugx: 1000,
+          max_ugx: 5_000_000,
+        },
+        error: null,
+      }
+    }
+    if (fn === 'my_merchant_deposit') return { data: { live: false }, error: null }
     return { data: 15000, error: null }
   },
   channel: noopChannel,
