@@ -23,6 +23,8 @@ import { Referral } from './pages/Referral'
 import { TopUpSuccess } from './pages/TopUpSuccess'
 import { AdminParked } from './pages/AdminParked'
 import { AdminDeposits } from './pages/AdminDeposits'
+import { AdminSms } from './pages/AdminSms'
+import { AdminMessages } from './pages/AdminMessages'
 import { AdminPlayers } from './pages/AdminPlayers'
 import { Support } from './pages/Support'
 import { SupportBubble } from './components/SupportBubble'
@@ -40,6 +42,7 @@ import { Limbo } from './games/Limbo'
 import { Wheel } from './games/Wheel'
 import { Tower } from './games/Tower'
 import { Roulette } from './games/Roulette'
+import { Messages } from './pages/Messages'
 import { Privacy } from './pages/Privacy'
 import { Responsible } from './pages/Responsible'
 import type { GameId } from './lib/types'
@@ -49,6 +52,7 @@ type View =
   | { name: 'game'; id: GameId }
   | { name: 'proxicash' }
   | { name: 'cashout' }
+  | { name: 'messages' }
   | { name: 'auth' }
   | { name: 'set-password' }
   | { name: 'sportsbook' }
@@ -63,6 +67,8 @@ type View =
   | { name: 'topup-success'; reference: string | null; sessionId: string | null }
   | { name: 'admin-parked' }
   | { name: 'admin-deposits' }
+  | { name: 'admin-sms' }
+  | { name: 'admin-messages' }
   | { name: 'admin-players' }
   | { name: 'admin-console' }
 
@@ -139,6 +145,7 @@ function Shell() {
       const h = raw.split(/[?&]/)[0].replace(/\/$/, '')
       if (h === 'proxicash') { setView({ name: 'proxicash' }); return }
       if (h === 'cashout') { setView({ name: 'cashout' }); return }
+      if (h === 'messages') { setView({ name: 'messages' }); return }
       // Deposit: the number is the account's own, so this needs a session.
       if (h === 'deposit' || h === 'topup') { setView({ name: 'deposit' }); return }
       if (h === 'float' || h === 'credit') { setView({ name: 'float' }); return }
@@ -191,6 +198,8 @@ function Shell() {
       if (h === 'verified') { setView({ name: 'auth' }); return }
       if (h === 'admin/parked') { setView({ name: 'admin-parked' }); return }
       if (h === 'admin/deposits') { setView({ name: 'admin-deposits' }); return }
+      if (h === 'admin/sms') { setView({ name: 'admin-sms' }); return }
+      if (h === 'admin/messages') { setView({ name: 'admin-messages' }); return }
       if (h === 'admin/players') { setView({ name: 'admin-players' }); return }
       // 'admin' lands on the console: health first, because the most common
       // question an operator has is 'is anything broken right now'.
@@ -391,6 +400,7 @@ function Shell() {
         {current === 'roulette' && <Roulette {...shared} />}
         {isProxiCash && <ProxiCash onBack={home} />}
         {view.name === 'cashout' && <Cashout onBack={home} />}
+        {view.name === 'messages' && <Messages onBack={home} />}
         {view.name === 'deposit' && <Deposit onBack={home} onOpenFloat={openFloat} />}
         {view.name === 'float' && <Float onBack={home} onDeposit={openDeposit} onPay={openFloatPay} />}
         {view.name === 'floatpay' && <FloatPay onBack={home} onDeposit={openFloat} />}
@@ -405,6 +415,8 @@ function Shell() {
         {/* Placeholder kept so the grid does not shift while loading. */}
         {view.name === 'admin-parked' && <AdminParked onHome={home} />}
         {view.name === 'admin-deposits' && <AdminDeposits onHome={home} />}
+        {view.name === 'admin-sms' && <AdminSms onHome={home} />}
+        {view.name === 'admin-messages' && <AdminMessages onHome={home} />}
         {view.name === 'admin-players' && <AdminPlayers onHome={home} />}
         {view.name === 'admin-console' && <AdminConsole onHome={home} />}
         {view.name === 'topup-success' && (
@@ -425,7 +437,7 @@ function Shell() {
           and requiring a login to ask for one is a closed loop. Only the two
           screens that ARE support, and the admin console, hide it. */}
       <SupportBubble
-        hidden={view.name === 'support' || view.name === 'admin-console' || view.name === 'admin-players' || view.name === 'admin-parked' || view.name === 'admin-deposits'}
+        hidden={view.name === 'support' || view.name === 'admin-console' || view.name === 'admin-players' || view.name === 'admin-parked' || view.name === 'admin-deposits' || view.name === 'admin-sms' || view.name === 'admin-messages'}
         onOpen={() => openSupport()}
       />
 

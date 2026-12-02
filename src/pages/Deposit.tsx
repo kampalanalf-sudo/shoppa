@@ -4,7 +4,8 @@ import { supabase } from '../lib/supabase'
 import {
   cancelDepositRequest, cancelMerchantDeposit, createDepositRequest, createMerchantDeposit,
   currentDepositRequest, giftLink, merchantDepositStatus, merchantPayDetails, myMerchantDeposit,
-  type DepositRequest, type MerchantDeposit, type MerchantDetails,
+  myPayReference,
+  type DepositRequest, type MerchantDeposit, type MerchantDetails, type PayReference,
 } from '../lib/deposits'
 import { money, timeAgo } from '../lib/format'
 import { sfx } from '../lib/sound'
@@ -65,7 +66,9 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [copied, setCopied] = useState<'code' | 'link' | 'merchant' | 'ref' | null>(null)
+  const [copied, setCopied] = useState<'code' | 'link' | 'merchant' | 'ref' | 'phone' | null>(null)
+  // The number the player pays FROM, which is what we match the payment on.
+  const [payRef, setPayRef] = useState<PayReference | null>(null)
 
   // The phone is no longer charged, but the operator matches a statement line
   // faster when the account has one on file. Asked for once, then locked.
@@ -94,7 +97,10 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
   useEffect(() => {
     let live = true
     void (async () => {
-      const [d, mine] = await Promise.all([merchantPayDetails(), myMerchantDeposit()])
+      const [d, mine, ref] = await Promise.all([
+        merchantPayDetails(), myMerchantDeposit(), myPayReference(),
+      ])
+      setPayRef(ref)
       if (!live) return
       if (d) setDetails(d)
       if (mine) {
@@ -426,9 +432,21 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
                       <span className="text-[10.5px] text-slate-500">{network} merchant code</span>
                       <span className="num text-[15px] font-black tracking-wider text-white">{code}</span>
                     </div>
-                    <div className="flex items-center justify-between gap-2 pt-2">
+                    <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] py-2">
                       <span className="text-[10.5px] text-slate-500">Account name</span>
                       <span className="text-[12px] font-bold text-white">{details?.account_name || 'FloatBet'}</span>
+                    </div>
+                    {/*
+                      The number they pay FROM, because that is now what identifies
+                      the payment. It is shown in local form — 0772… not 256772… —
+                      because it is a number they will read out and compare against
+                      the one on their own handset, and the two must look the same.
+                    */}
+                    <div className="flex items-center justify-between gap-2 pt-2">
+                      <span className="text-[10.5px] text-slate-500">Pay from this number</span>
+                      <span className="num text-[13px] font-black tracking-wide text-neon-lime">
+                        {payRef?.local || payRef?.phone || storedPhone || 'set your number'}
+                      </span>
                     </div>
                   </div>
 
@@ -436,15 +454,37 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
                     <li><span className="font-bold text-white">1.</span> Dial <span className="num font-bold">*165#</span> → Pay merchant.</li>
                     <li><span className="num font-bold text-white">2.</span> Enter merchant code <span className="num font-bold text-white">{code}</span>.</li>
                     <li><span className="num font-bold text-white">3.</span> Enter <span className="num font-bold text-white">UGX {money(deposit.amount_ugx)}</span>.</li>
-                    <li><span className="num font-bold text-white">4.</span> When asked for a reason or reference, enter <span className="num font-bold tracking-wider text-neon-lime">{deposit.code}</span>.</li>
+                    <li>
+                      <span className="font-bold text-white">4.</span> When asked for a reason, enter your own number:{' '}
+                      <span className="num font-bold tracking-wider text-neon-lime">
+                        {payRef?.local || payRef?.phone || storedPhone}
+                      </span>
+                    </li>
                   </ol>
+
+                  {/*
+                    The number is editable here on purpose, and only here. It is the
+                    ONE thing that ties the payment to this account: pay from a
+                    different handset and the credit lands on whoever owns that
+                    number, or on nobody. Saying so plainly is worth more than any
+                    amount of automation downstream.
+                  */}
+                  <div className="flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/[0.07] px-2.5 py-2">
+                    <IconShield size={12} className="mt-0.5 shrink-0 text-rose-400" />
+                    <p className="text-[10.5px] leading-relaxed text-rose-100/90">
+                      <b>Pay from this exact number.</b> We match your payment to it. If you pay from a
+                      different phone, the money still reaches us but the credit will not find your
+                      account — you will have to tell support and wait for a person.
+                      {payRef && !payRef.has_phone && ' Your account has no number saved yet — set it before you pay.'}
+                    </p>
+                  </div>
 
                   <div className="grid grid-cols-2 gap-2">
                     <button type="button" onClick={() => void copyText(deposit.code, 'ref')} className="btn-dark flex items-center justify-center gap-1.5 !py-2.5 !text-[12px]">
                       <IconCopy size={13} /> {copied === 'ref' ? 'Copied' : 'Copy reference'}
                     </button>
-                    <button type="button" onClick={() => void copyText(code, 'merchant')} className="btn-dark flex items-center justify-center gap-1.5 !py-2.5 !text-[12px]">
-                      <IconCopy size={13} /> {copied === 'merchant' ? 'Copied' : 'Copy code'}
+                    <button type="button" onClick={() => void copyText(payRef?.local || payRef?.phone || storedPhone, 'phone')} className="btn-dark flex items-center justify-center gap-1.5 !py-2.5 !text-[12px]">
+                      <IconCopy size={13} /> {copied === 'phone' ? 'Copied' : 'Copy my number'}
                     </button>
                   </div>
 

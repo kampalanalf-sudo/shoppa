@@ -45,12 +45,42 @@ export function Cashout({ onBack }: { onBack: () => void }) {
   const [notice, setNotice] = useState<string | null>(null)
   const [rows, setRows] = useState<Row[]>([])
   const [reference, setReference] = useState<string | null>(null)
+  const [deposited, setDeposited] = useState<boolean | null>(null)
   const poll = usePaymentPoll(reference)
 
   // Amounts are already shillings: request_cashout takes UGX and the row's
   // `amount_px` column holds that same number.
   const ugxAmount = useMemo(() => Math.round(amount), [amount])
   const rail = useMemo(() => railForPhone(phone), [phone])
+
+  /**
+   * Has this player ever put money in?
+   *
+   * Withdrawals cost the business real money in fees, and an account that has
+   * only ever received play credit from a bonus or a rain can drain the float
+   * without ever funding it. Requiring one deposit first is the check that makes
+   * a free-credit farm unprofitable.
+   *
+   * `null` means "not known yet" and the gate stays open until we know — a player
+   * with a clear record should never be blocked by a slow query.
+   */
+  const loadedDepositFlag = useCallback(async () => {
+    const client = supabase
+    if (!client || !profile?.id) return
+    // Two tables, because a deposit can arrive by two routes and the UI must
+    // agree with the trigger — a screen that says "you may withdraw" while the
+    // database refuses is worse than no message at all.
+    const [merchant, sms] = await Promise.all([
+      client.from('merchant_deposits').select('id').eq('user_id', profile.id).eq('status', 'credited').limit(1),
+      client.from('sms_payments').select('id').eq('user_id', profile.id).eq('status', 'credited').limit(1),
+    ])
+    // An error is not evidence of absence: leave the flag unknown so the gate
+    // stays open and the database has the final word.
+    if (merchant.error && sms.error) return
+    setDeposited((merchant.data?.length ?? 0) > 0 || (sms.data?.length ?? 0) > 0)
+  }, [profile?.id])
+
+  useEffect(() => { void loadedDepositFlag() }, [loadedDepositFlag])
 
   const loadedRows = useCallback(async () => {
     const client = supabase
@@ -73,6 +103,10 @@ export function Cashout({ onBack }: { onBack: () => void }) {
     if (!supabase) return
     setError(null)
     setNotice(null)
+    // The button is disabled in this state, but a disabled button is presentation:
+    // if this ever runs anyway (a stale render, a keyboard shortcut), the rule must
+    // still hold. The database enforces it too.
+    if (deposited === false) return setError('Deposit first — withdrawals open after your first deposit.')
     if (amount < MIN_CASHOUT) return setError(`Minimum cashout is UGX ${money(MIN_CASHOUT)}.`)
     if (amount > balance) return setError('That is more than your balance.')
     if (tab === 'momo') {
@@ -176,6 +210,21 @@ export function Cashout({ onBack }: { onBack: () => void }) {
             <p className="num text-[22px] font-black leading-tight text-white">UGX {money(balance)}</p>
             <p className="text-[11px] text-neon-lime">Paid out to your mobile money wallet.</p>
           </div>
+
+          {/*
+            Deliberately red, not amber, and above the amount box: this is not a
+            caution, it is a refusal. The button below is also disabled, so the
+            notice explains a decision rather than standing in for one.
+          */}
+          {deposited === false && (
+            <div className="mb-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-[11.5px] text-rose-200">
+              <p className="font-bold">Deposit before you can withdraw.</p>
+              <p className="mt-0.5 text-rose-200/80">
+                Money can only be cashed out once you have deposited at least once. Head to Deposit,
+                pay the merchant number, and quote your phone number.
+              </p>
+            </div>
+          )}
 
           {gated && (
             <div className="mb-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2.5 text-[11.5px] text-amber-200">
@@ -291,7 +340,7 @@ export function Cashout({ onBack }: { onBack: () => void }) {
           <button
             type="button"
             onClick={() => void submit()}
-            disabled={busy || gated || amount < MIN_CASHOUT || amount > balance}
+            disabled={busy || gated || deposited === false || amount < MIN_CASHOUT || amount > balance}
             className="btn-primary w-full !py-3 !text-[13px]"
           >
             {busy ? 'Submitting…' : `Cash out ${money(ugxAmount)} UGX`}

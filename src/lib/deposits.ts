@@ -64,6 +64,29 @@ export async function merchantPayDetails(): Promise<MerchantDetails | null> {
   return data as MerchantDetails
 }
 
+/**
+ * What the player quotes as the payment reference.
+ *
+ * The phone number they pay FROM — not a code we generate. A player paying from
+ * their own handset has their number in front of them, so the reference costs
+ * them nothing to remember or type. The cost is on the matching side: the SMS
+ * relay can only attribute a payment when the sending number matches exactly one
+ * account, and anything ambiguous goes to a person. That is the trade the
+ * business asked for, and `release_sms_payment` is the human floor under it.
+ */
+export type PayReference = {
+  phone: string | null
+  local: string | null
+  has_phone: boolean
+}
+
+export async function myPayReference(): Promise<PayReference> {
+  if (!supabase) return { phone: null, local: null, has_phone: false }
+  const { data, error } = await supabase.rpc('my_pay_reference')
+  if (error || !data) return { phone: null, local: null, has_phone: false }
+  return data as PayReference
+}
+
 /** Get a reference to quote when paying. Two open at a time, enforced in the database. */
 export async function createMerchantDeposit(amountUgx: number): Promise<MerchantDeposit> {
   if (!supabase) throw new Error('Backend is not configured.')
