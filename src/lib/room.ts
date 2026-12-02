@@ -34,6 +34,9 @@ export type RainResult = {
 
 export type PendingRains = { count: number; total_px: number }
 
+/** How much this player may still receive today, and the ceiling it is measured against. */
+export type RainAllowance = { cap_px: number; used_px: number; left_px: number }
+
 export type DmThread = {
   thread_id: string
   other_id: string
@@ -107,6 +110,34 @@ export async function pendingRains(): Promise<PendingRains> {
   if (error) return { count: 0, total_px: 0 }
   const d = data as { count?: number; total_px?: number } | null
   return { count: Number(d?.count ?? 0), total_px: Number(d?.total_px ?? 0) }
+}
+
+/**
+ * The daily receiving allowance.
+ *
+ * Shown in the room BEFORE somebody floats it, because the alternative is a
+ * player watching a rain land and then finding they cannot collect from it. The
+ * cap is a laundering control, not a punishment, and a control that surprises
+ * people reads as a bug.
+ */
+export async function myRainAllowance(): Promise<RainAllowance> {
+  if (!supabase) return { cap_px: 0, used_px: 0, left_px: 0 }
+  const { data, error } = await supabase.rpc('my_rain_allowance')
+  if (error) return { cap_px: 0, used_px: 0, left_px: 0 }
+  const d = data as { cap_px?: number; used_px?: number; left_px?: number } | null
+  return {
+    cap_px: Number(d?.cap_px ?? 0),
+    used_px: Number(d?.used_px ?? 0),
+    left_px: Number(d?.left_px ?? 0),
+  }
+}
+
+/** Reclaim uncollected rain money. The sender's own safety valve. */
+export async function refundRain(rainId: string): Promise<number> {
+  if (!supabase) throw new Error('Backend is not configured.')
+  const { data, error } = await supabase.rpc('refund_rain', { p_rain: rainId })
+  if (error) throw new Error(error.message)
+  return Number(data ?? 0)
 }
 
 /** The uncollected shares themselves, for the collect button in the room. */

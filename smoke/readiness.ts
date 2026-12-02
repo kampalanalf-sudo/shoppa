@@ -166,11 +166,11 @@ check('the client can call it', /'\/api\/session': 'pay\?op=session'/.test(read(
 // "Float Me" link has to open the payer's screen directly.
 const panel = read('src/pages/Deposit.tsx')
 check('a blocked deposit states the requirement up front',
-  /minimum deposit is UGX/i.test(panel) && /mobile money number/i.test(panel))
+  /smallest merchant deposit is UGX/i.test(panel) && /Amount \(UGX\)/.test(panel))
 check('the deposit button is not disabled for a form problem, only while sending',
   /disabled=\{busy\}/.test(panel))
 check('a blocked deposit sets an error instead of doing nothing',
-  /setError\(`The minimum deposit is/.test(panel))
+  /setError\(`The smallest merchant deposit is/.test(panel))
 
 // ------------------------------- a confirmed top-up must reach the screen --
 // A real UGX 600 deposit completed on 2026-11-28 (order TOP-MWZSSJUU): the
@@ -182,8 +182,53 @@ check('the store adopts the server wallet balance',
   /stateRef\.current\.balance === server/.test(store) || /balance: server/.test(store))
 check('and it reads the balance from the server row, not a local seed',
   /serverWallet\.balance_px/.test(store))
-check('the deposit page refreshes after a completed payment',
-  /poll\.state === 'completed'[\s\S]{0,120}refreshWallet\(\)/.test(read('src/pages/Deposit.tsx')))
+check('the deposit page refreshes once the payment is matched',
+  /status === 'credited'[\s\S]{0,200}refreshWallet\(\)/.test(read('src/pages/Deposit.tsx')))
+
+// ------------------------------ Vercel is not a host, so it is not a gate ----
+// Every pull request carried a red Vercel check, on every commit, back before
+// this branch existed. It was deploying a build nobody visits: the site ships
+// from GitHub Pages and the API from Supabase Edge Functions. A permanently red
+// check trains people to ignore CI, which is worse than having no check at all.
+const vercel = JSON.parse(read('vercel.json')) as {
+  git?: { deploymentEnabled?: boolean }; rewrites?: unknown[]
+}
+check('Vercel does not deploy on push, because it does not serve the site',
+  vercel?.git?.deploymentEnabled === false, String(vercel?.git?.deploymentEnabled))
+check('the SPA still has its fallback rewrite, so a deep link is not a 404',
+  Array.isArray(vercel?.rewrites) && vercel.rewrites.length > 0)
+
+// --------------------------- the merchant-code rail cannot credit by itself --
+// The gateway called us back. A merchant code calls nobody, so a deposit is a
+// line on a statement that a person has to read. That makes the crediting
+// function the money printer, and the only thing standing between a player and
+// it is the grant: service_role, never authenticated.
+const sql37 = read('supabase/migrations/0037_merchant_deposits.sql')
+  .split('\n').map((l: string) => l.replace(/--.*$/, '')).join('\n')
+check('the crediting function is revoked from every browser role',
+  /revoke all on function public\.mark_merchant_deposit_paid[\s\S]{0,200}from public, anon, authenticated/.test(sql37))
+check('and granted to service_role alone',
+  /grant execute on function public\.mark_merchant_deposit_paid[\s\S]{0,160}to service_role/.test(sql37))
+check('the reversal is equally out of reach',
+  /revoke all on function public\.reverse_merchant_deposit[\s\S]{0,160}from public, anon, authenticated/.test(sql37))
+check('a credit needs the statement reference, not just the deposit code',
+  /an MTN reference is required to credit a deposit/.test(sql37))
+check('one statement line cannot pay two accounts',
+  /already paid another deposit/.test(sql37) && /mtn_reference/.test(sql37))
+check('the deposit tables are read-only to a browser',
+  /grant select on merchant_deposits to authenticated/.test(sql37) &&
+  /grant select on merchant_credits to authenticated/.test(sql37))
+check('the merchant code lives in settings, so it is not baked into a bundle',
+  /merchant_pay_code text not null default '19183723'/.test(sql37))
+check('the app reads the code from the database rather than hardcoding it',
+  /rpc\('merchant_pay_details'\)/.test(read('src/lib/deposits.ts')))
+check('the deposit screen says the credit is not automatic',
+  /not automatically|credited when we match/i.test(panel))
+check('the player has no path to the crediting function in the client',
+  !/mark_merchant_deposit_paid|reverse_merchant_deposit/.test(read('src/lib/deposits.ts').split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')))
+check('the console reaches it through admin-ops, where the admin is checked',
+  /op === 'deposits'/.test(read('supabase/functions/admin-ops/index.ts')) &&
+  /credit_deposit/.test(read('supabase/functions/admin-ops/index.ts')))
 
 // ------------------------------- the cashout gates the owner asked for ----
 // Comments in this migration name the gates it removed, so strip them before
@@ -308,6 +353,66 @@ check('the cashout page no longer asks for phone verification',
     globalThis.fetch = realFetch
     restore()
   }
+}
+
+// ------------------------------------ payments leave from a fixed address ---
+/*
+ * ZENGAPAY allowlists the caller's IP for transfers. Supabase Edge Functions have
+ * no static egress IP, so "just whitelist the address in the error" failed twice
+ * (same /64, different host, a day apart). The fix is an outbound proxy with a
+ * fixed address, and this checks the code that does it.
+ */
+{
+  const zp = read('supabase/functions/_shared/zengapay.ts')
+
+  check('the proxy is configured by one named secret',
+    /ZENGAPAY_PROXY_URL/.test(zp) && /get proxyUrl\(\)/.test(zp))
+  check('and an empty proxy is a deliberate direct call, not a silent fallback',
+    /if \(!proxy\) \{/.test(zp))
+  check('the operator can tell whether fixed egress is on',
+    /export function hasFixedEgress/.test(zp))
+  check('the secret is documented where an operator looks',
+    /ZENGAPAY_PROXY_URL/.test(read('.env.example')) &&
+    /ZENGAPAY_PROXY_URL/.test(read('docs/GO-LIVE.md')))
+  check('a SOCKS proxy is refused honestly rather than half-implemented',
+    /SOCKS proxies are not supported/.test(zp))
+  check('the bearer token is never sent in the clear to the proxy',
+    /Proxy-Authorization/.test(zp) && !/Authorization.*Proxy/i.test(zp))
+  check('TLS to ZENGAPAY runs THROUGH the tunnel, so the proxy sees ciphertext',
+    /Deno\.startTls\(socket as Deno\.TcpConn, \{ hostname: targetHost \}\)/.test(zp))
+}
+
+/*
+ * The proxy path frames its own HTTP/1.1, so the parser is the part most likely
+ * to be subtly wrong — and wrong here reads as "ZENGAPAY sent garbage".
+ */
+{
+  const { parseHttpResponse } = await import('../supabase/functions/_shared/zengapay.ts')
+
+  const plain = parseHttpResponse(
+    'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"status":"ok"}',
+  )
+  check('a plain response parses', plain.status === 200)
+  check('and its body survives', (await plain.json()).status === 'ok')
+
+  const chunked = parseHttpResponse(
+    'HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n' +
+      '7\r\n{"a":1,\r\n8\r\n"b":22}\r\n0\r\n\r\n',
+  )
+  /*
+   * Parse defensively: a broken chunked reader produces invalid JSON, and
+   * letting that throw would crash the suite instead of reporting which check
+   * failed — the worst outcome for a guard whose whole job is to fail loudly.
+   */
+  const chunkedBody = await chunked.json().catch(() => null)
+  check('a chunked response is reassembled', chunkedBody?.b === 22,
+    `chunked body was not reassembled (${JSON.stringify(chunkedBody)})`)
+
+  const err = parseHttpResponse(
+    'HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{"message":"nope"}',
+  )
+  check('a 403 keeps its status through the proxy', err.status === 403)
+  check('and its body is still readable', (await err.json()).message === 'nope')
 }
 
 // ------------------------------- the health screen can see a payout failure --

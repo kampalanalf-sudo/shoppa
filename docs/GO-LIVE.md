@@ -319,15 +319,83 @@ fails.
 
 If the provider's form accepts CIDR, allowlisting `2a05:d01c:76e:790b::/64` is a
 reasonable stopgap: it covers the current egress block, and it is exactly the kind
-of window that is itself a risk, so treat it as temporary. The durable fix is a
-fixed egress — a small always-on proxy or VPS with a static address, called from
-the Edge Function — and that one address allowlisted once.
+of window that is itself a risk, so treat it as temporary.
+
+**The durable fix is implemented and needs one secret.** `_shared/zengapay.ts`
+already routes every outbound call through an HTTP CONNECT tunnel when
+`ZENGAPAY_PROXY_URL` is set. To turn payouts on:
+
+1. Put a small always-on box with a fixed public address between Supabase and
+   ZENGAPAY. Anything that speaks HTTP CONNECT works: a $5 VPS running squid or
+   tinyproxy, a container, or a hosted service (Fixie, QuotaGuard).
+2. **Allowlist the PROXY's address at ZENGAPAY**, not the address in the error
+   message. Settings → Developer Settings → IP Address(es).
+3. `supabase secrets set ZENGAPAY_PROXY_URL=http://user:pass@HOST:PORT`
+4. Redeploy the edge functions, then check the admin health screen: the
+   *Withdrawals (payout IP whitelist)* row reads from `/v1/account` through the
+   proxy, so a green row means the path payouts actually use is working.
+
+The token never reaches the proxy in the clear — the tunnel carries TLS to
+ZENGAPAY end to end, and the proxy only sees the CONNECT target and ciphertext.
+SOCKS is not supported and is refused explicitly rather than half-working.
+
+Until the secret is set, deposits still work and payouts are refused with a
+message that says so. The health screen distinguishes the two cases.
 
 The admin health screen still reads `/v1/account` (whitelisted identically to
 `/v1/transfers`) and reports **Withdrawals (payout IP whitelist)**. Because the
 egress address moves, a green result is evidence that *this* invocation's address
 was allowed, not that the next one will be. A deposit succeeding is not evidence
 at all, because collections are not whitelisted.
+
+### 3c-bis. Taking deposits while ZENGAPAY is down — the MTN merchant code
+
+The gateway refuses this server's egress address (3c). A proxy is the durable fix
+and is not in place yet, so the collection rail is a **merchant code** instead.
+
+| What | Where |
+|---|---|
+| Merchant code | `19183723` (MTN) |
+| Read by the app from | `gaming_settings.merchant_pay_code` |
+| Turn the route off | `update gaming_settings set merchant_pay_enabled = false;` |
+| Operator queue | `https://floatbet.space/#admin/deposits` |
+
+**A merchant payment has no callback.** Nothing tells the server money arrived.
+So no deposit is credited automatically, ever — an operator reads the MTN
+statement, finds the player's 8-character reference, and releases it from
+`#admin/deposits`. This is not a temporary gap to be optimised away: crediting on
+the player's word is an unlimited money printer.
+
+The daily loop:
+
+1. The player taps **Deposit → Pay MTN code**, enters an amount, and gets a
+   reference like `K7QP2M4X`. The screen tells them to quote it as the payment
+   reason.
+2. They dial `*165#` → Pay merchant → `19183723` → amount → the reference.
+3. The operator opens `#admin/deposits`, matches the reference on the statement,
+   types **the MTN transaction id** and **the amount actually sent**, and credits.
+   The player's screen flips on its own within ten seconds.
+
+Guard rails, and why each one exists:
+
+* **The MTN transaction id is required.** Without it a credit can never be
+  audited against a statement. The database refuses a credit that has none.
+* **One transaction id, one account.** A unique index rejects a second credit
+  using the same statement line, whichever path tries it.
+* **The amount is the statement's, not the request's.** People round up. The
+  difference between requested and paid is written to the ledger, so a run of
+  over-credits is visible rather than deniable.
+* **A mistake is reversed, not deleted.** Reversal asks for a reason, records
+  how much was recovered, and states any shortfall the player had already played.
+* **The credit function is `service_role` only.** A player cannot reach it; the
+  browser cannot reach it. `admin-ops` calls it after checking `is_admin`.
+
+Minimum is 1,000 UGX, maximum 5,000,000 UGX per payment, two open references per
+player, 72-hour expiry, 10 PX per shilling — the same peg as every other deposit.
+
+**Before switching the gateway back on**, leave this route enabled for a few days
+alongside it. Two rails that both work is the correct end state for a market
+where mobile money fails often; one rail that works is a single point of failure.
 
 ### 3d. No store product, no per-product email matching
 
@@ -488,7 +556,8 @@ update profiles set is_admin = true where id = (
 );
 ```
 
-Then open `https://shoppa-sigma.vercel.app/#admin/parked`.
+Then open `https://floatbet.space/#admin/parked` (parked gateway payments) or
+`https://floatbet.space/#admin/deposits` (the merchant-code queue).
 
 Verify it took:
 

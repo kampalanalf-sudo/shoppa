@@ -24,6 +24,30 @@ place to keep honest.
 
 ---
 
+## Two deposit rails, and only one of them is automatic
+
+| | Gateway (ZENGAPAY) | Merchant code (MTN `19183723`) |
+|---|---|---|
+| Who confirms the money | the network, by callback | a person, reading the statement |
+| When the balance moves | on the webhook | when an operator releases it |
+| Client can cause a credit | no | no |
+| Works when egress is refused | no | yes |
+
+The merchant-code rail (`0037_merchant_deposits.sql`, screen
+`src/pages/Deposit.tsx`, queue `#admin/deposits`) exists because the gateway
+refuses this server's egress address. It is deliberately **not** a
+"claim your deposit" form: `mark_merchant_deposit_paid` is executable by
+`service_role` alone, so the only way a balance moves is an admin who has read
+an MTN statement and typed its transaction id. If that function ever becomes
+callable from `authenticated`, the platform is a money printer — check the
+grant, not the UI.
+
+`?op=collect` opens a prompt on the player's own number. **It is not used by the
+deposit screen any more** — it is still live for `Float Me` payers
+(`gift`) and for the Float repayment path.
+
+---
+
 ## Environment variables
 
 Set these as **Supabase Edge Function secrets** (`supabase secrets set`) — not in

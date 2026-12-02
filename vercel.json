@@ -1,11 +1,14 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "$comment": "This deployment is a static SPA only. The app ships from .github/workflows/deploy-pages.yml and every server route is a Supabase Edge Function (.github/workflows/deploy-functions.yml); the browser talks to those at an absolute URL, not through /api here. The old api/ tree — a second, parallel copy of the payment and admin logic — was deleted with the ZENGAPAY migration, so there are no Serverless Functions to declare, no rewrites to map, and no crons. Settlement is driven by feed-settle on a scheduler.",
+  "$comment": "Nothing is served by Vercel. The SPA ships from .github/workflows/deploy-pages.yml and every server route is a Supabase Edge Function (.github/workflows/deploy-functions.yml); the browser talks to those at an absolute URL, not through /api here. The old api/ tree — a second, parallel copy of the payment and admin logic — was deleted with the ZENGAPAY migration, so there are no Serverless Functions to declare, no rewrites to map, and no crons. Settlement is driven by feed-settle on a scheduler. git.deploymentEnabled is false for the same reason: Vercel was still building every push and reporting a failure on every pull request while serving a site nobody visits. Remove that key if Vercel ever becomes a real host again; until then a red Vercel check means nothing.",
   "cleanUrls": true,
   "rewrites": [
     {
       "source": "/((?!assets/|art/|icons/|.*\\.[a-zA-Z0-9]+$).*)",
       "destination": "/index.html"
     }
-  ]
+  ],
+  "git": {
+    "deploymentEnabled": false
+  }
 }

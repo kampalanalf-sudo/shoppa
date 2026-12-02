@@ -83,6 +83,45 @@ export const secrets = {
   get isSandbox() {
     return secrets.apiUrl.includes('sandbox')
   },
+
+  /**
+   * An HTTP proxy that holds a FIXED outbound IP.
+   *
+   * WHY THIS EXISTS
+   *
+   * ZENGAPAY allowlists the caller's address for transfers and account reads, and
+   * Supabase Edge Functions have no static egress IP — Supabase's own docs say so
+   * and recommend an outbound proxy. Whitelisting "the address in the error" was
+   * tried twice and failed both times, because the next request left from a
+   * different host in the same /64 (see docs/GO-LIVE.md 3c).
+   *
+   * So: the operator runs any small always-on box with a fixed address (a $5 VPS,
+   * a container, a hosted proxy such as Fixie/QuotaGuard), allows ITS address at
+   * ZENGAPAY, and sets this secret. Every outbound call then leaves from an
+   * address ZENGAPAY will accept, whichever edge region the function ran in.
+   *
+   * Format: `http://user:pass@host:port`. Empty means "call ZENGAPAY directly",
+   * which is correct for collections — they are not IP-allowlisted — and is the
+   * only thing that works until a proxy is configured.
+   *
+   * Deliberately NOT auto-detected or guessed: a half-configured proxy that
+   * silently falls back would reintroduce the intermittent failure this fixes.
+   * `paymentReadiness()` reports the state so an operator can see it.
+   */
+  get proxyUrl() {
+    return (Deno.env.get('ZENGAPAY_PROXY_URL') || '').trim()
+  },
+}
+
+/**
+ * Whether outbound payments go through a fixed-egress proxy.
+ *
+ * Exposed because "payouts are blocked" and "payouts are blocked and there is no
+ * proxy configured" are different messages to an operator, and the health screen
+ * should be able to say which one they are looking at.
+ */
+export function hasFixedEgress(): boolean {
+  return secrets.proxyUrl.length > 0
 }
 
 export function requireApiToken() {
@@ -298,15 +337,283 @@ export function isIpNotPermitted(message: string): boolean {
   )
 }
 
+/**
+ * Send one request to ZENGAPAY, through the fixed-egress proxy when configured.
+ *
+ * WHY A PROXY AND NOT A WHITELIST
+ *
+ * ZENGAPAY refuses transfers from an address it does not know. Supabase Edge
+ * Functions have no static egress IP, so "the" address changes between
+ * invocations — twice observed, same /64, different host one day apart. The only
+ * fix that holds is to make every call leave from an address that does not move.
+ *
+ * TRANSPORT CHOICE
+ *
+ * Deno's `fetch` can be pointed at a proxy, but the API differs between runtimes
+ * and versions, and getting it wrong silently falls back to a direct connection —
+ * which reintroduces the intermittent refusal while looking configured. So the
+ * two supported shapes are explicit:
+ *
+ *   https?://user:pass@host:port   HTTP CONNECT tunnel, implemented here, so the
+ *                                  only thing the proxy needs to support is
+ *                                  CONNECT. No TLS interception: ZENGAPAY's
+ *                                  certificate is still verified end to end by us,
+ *                                  and the token is never visible to the proxy.
+ *
+ *   (empty)                        direct, as before. Correct for collections,
+ *                                  which are not IP-allowlisted.
+ *
+ * socks5 is deliberately not attempted: Deno has no built-in SOCKS client, and a
+ * fake implementation would be worse than an honest "unsupported".
+ */
+async function sendThrough(
+  url: string,
+  init: { method: string; headers: Record<string, string>; body?: string; timeoutMs?: number },
+): Promise<Response> {
+  const proxy = secrets.proxyUrl
+
+  if (!proxy) {
+    const controller = new AbortController()
+    const timeout = setTimeout(() => controller.abort(), init.timeoutMs ?? 25_000)
+    try {
+      return await fetch(url, {
+        method: init.method,
+        headers: init.headers,
+        body: init.body,
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timeout)
+    }
+  }
+
+  return await tunnelThroughProxy(proxy, url, init)
+}
+
+/**
+ * A minimal HTTP CONNECT tunnel.
+ *
+ * Resolves the target, asks the proxy for a socket to the target's host:port,
+ * then does TLS over that socket and speaks ordinary HTTP/1.1 on it.
+ *
+ * Written out rather than pulled from a dependency because this runs in a
+ * security-sensitive path — the bearer token travels through this socket — and a
+ * small auditable function beats a transitive package tree for that job.
+ */
+async function tunnelThroughProxy(
+  proxy: string,
+  url: string,
+  init: { method: string; headers: Record<string, string>; body?: string; timeoutMs?: number },
+): Promise<Response> {
+  let parsed: URL
+  try {
+    parsed = new URL(proxy)
+  } catch {
+    throw new GatewayError(
+      'ZENGAPAY_PROXY_URL is not a valid URL. Payments are not configured.',
+      'PAYMENT_NOT_CONFIGURED',
+      503,
+    )
+  }
+
+  if (!/^https?:$/.test(parsed.protocol)) {
+    throw new GatewayError(
+      `ZENGAPAY_PROXY_URL must be an http:// or https:// proxy (got ${parsed.protocol}). ` +
+        'SOCKS proxies are not supported.',
+      'PAYMENT_NOT_CONFIGURED',
+      503,
+    )
+  }
+
+  const target = new URL(url)
+  const targetHost = target.hostname
+  const targetPort = target.port || '443'
+
+  const proxyHost = parsed.hostname
+  // Deno.connect needs a port; an omitted one means the scheme default.
+  const proxyPort = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80))
+
+  const auth =
+    parsed.username || parsed.password
+      ? `Basic ${btoa(`${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`)}`
+      : null
+
+  const deadline = init.timeoutMs ?? 25_000
+  let socket: Deno.TcpConn | null = null
+
+  try {
+    socket = await withTimeout(
+      Deno.connect({ hostname: proxyHost, port: proxyPort }),
+      deadline,
+      'the payment proxy did not answer',
+    )
+
+    if (parsed.protocol === 'https:') {
+      socket = await withTimeout(
+        Deno.startTls(socket as Deno.TcpConn, { hostname: proxyHost }),
+        deadline,
+        'the payment proxy TLS handshake failed',
+      ) as unknown as Deno.TcpConn
+    }
+
+    const connectRequest =
+      `CONNECT ${targetHost}:${targetPort} HTTP/1.1\r\n` +
+      `Host: ${targetHost}:${targetPort}\r\n` +
+      (auth ? `Proxy-Authorization: ${auth}\r\n` : '') +
+      '\r\n'
+
+    await writeAll(socket as Deno.TcpConn, new TextEncoder().encode(connectRequest))
+
+    const head = await readHeaders(socket as Deno.TcpConn, deadline)
+    const statusLine = head.split('\r\n')[0] ?? ''
+    const code = Number(statusLine.split(' ')[1])
+
+    if (code !== 200) {
+      throw new GatewayError(
+        `The payment proxy refused the tunnel (HTTP ${code || '???'}). ` +
+          'Check the proxy credentials and that it allows outbound HTTPS.',
+        'PAYMENT_NOT_CONFIGURED',
+        503,
+      )
+    }
+
+    // TLS to ZENGAPAY itself, over the tunnel. The proxy sees ciphertext only.
+    const tls = await withTimeout(
+      Deno.startTls(socket as Deno.TcpConn, { hostname: targetHost }),
+      deadline,
+      'TLS to ZENGAPAY failed through the proxy',
+    )
+
+    const path = `${target.pathname}${target.search}`
+    const headers: Record<string, string> = {
+      ...init.headers,
+      Host: target.host,
+      Connection: 'close',
+      'Content-Length': String(init.body ? new TextEncoder().encode(init.body).length : 0),
+    }
+
+    const requestHead =
+      `${init.method} ${path} HTTP/1.1\r\n` +
+      Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join('') +
+      '\r\n'
+
+    await writeAll(tls, new TextEncoder().encode(requestHead + (init.body ?? '')))
+
+    const raw = await readAll(tls as unknown as Deno.TcpConn, deadline)
+    return parseHttpResponse(raw)
+  } catch (e) {
+    if (e instanceof GatewayError) throw e
+    throw new GatewayError(
+      `Could not reach ZENGAPAY through the payment proxy: ${(e as Error).message}`,
+      'PROVIDER_ERROR',
+      502,
+    )
+  } finally {
+    try {
+      ;(socket as Deno.TcpConn | null)?.close()
+    } catch {
+      /* already closed, which is the normal case for Connection: close */
+    }
+  }
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number, message: string): Promise<T> {
+  return Promise.race([
+    p,
+    new Promise<T>((_, reject) =>
+      setTimeout(() => reject(new GatewayError(message, 'PROVIDER_ERROR', 502)), ms),
+    ),
+  ])
+}
+
+async function writeAll(conn: Deno.TcpConn, data: Uint8Array): Promise<void> {
+  let written = 0
+  while (written < data.length) {
+    written += await conn.write(data.subarray(written))
+  }
+}
+
+/** Read until the blank line that ends a header block. */
+async function readHeaders(conn: Deno.TcpConn, timeoutMs: number): Promise<string> {
+  const decoder = new TextDecoder()
+  let buf = ''
+  const chunk = new Uint8Array(4096)
+  const deadline = Date.now() + timeoutMs
+  while (!buf.includes('\r\n\r\n')) {
+    if (Date.now() > deadline) {
+      throw new GatewayError('the payment proxy stopped responding', 'PROVIDER_ERROR', 502)
+    }
+    const n = await conn.read(chunk)
+    if (n === null) break
+    buf += decoder.decode(chunk.subarray(0, n), { stream: true })
+  }
+  return buf
+}
+
+async function readAll(conn: Deno.TcpConn, timeoutMs: number): Promise<string> {
+  const decoder = new TextDecoder()
+  let buf = ''
+  const chunk = new Uint8Array(16384)
+  const deadline = Date.now() + timeoutMs
+  while (true) {
+    if (Date.now() > deadline) break
+    const n = await conn.read(chunk)
+    if (n === null) break
+    buf += decoder.decode(chunk.subarray(0, n), { stream: true })
+    if (buf.includes('\r\n0\r\n\r\n') || buf.endsWith('0\r\n\r\n')) break
+  }
+  return buf
+}
+
+/**
+ * Split an HTTP/1.1 response into a `Response`, handling chunked bodies.
+ *
+ * Exported for tests: the proxy path does its own HTTP framing, so this is the
+ * one piece of it that can be checked without a live proxy, and a framing bug
+ * here would look like "ZENGAPAY sent garbage" rather than like our bug.
+ */
+export function parseHttpResponse(raw: string): Response {
+  const split = raw.indexOf('\r\n\r\n')
+  if (split === -1) {
+    throw new GatewayError('ZENGAPAY sent a malformed response', 'PROVIDER_ERROR', 502)
+  }
+  const head = raw.slice(0, split)
+  let body = raw.slice(split + 4)
+
+  const lines = head.split('\r\n')
+  const status = Number((lines[0] ?? '').split(' ')[1]) || 502
+
+  const headers: Record<string, string> = {}
+  for (const line of lines.slice(1)) {
+    const i = line.indexOf(':')
+    if (i > 0) headers[line.slice(0, i).trim().toLowerCase()] = line.slice(i + 1).trim()
+  }
+
+  if ((headers['transfer-encoding'] || '').toLowerCase().includes('chunked')) {
+    let out = ''
+    let rest = body
+    while (rest.length) {
+      const nl = rest.indexOf('\r\n')
+      if (nl === -1) break
+      const size = parseInt(rest.slice(0, nl), 16)
+      if (!Number.isFinite(size) || size === 0) break
+      out += rest.slice(nl + 2, nl + 2 + size)
+      rest = rest.slice(nl + 2 + size + 2)
+    }
+    body = out
+  }
+
+  return new Response(body, { status, headers })
+}
+
 async function request(
   path: string,
   init?: { method?: string; body?: unknown; timeoutMs?: number },
 ): Promise<Record<string, unknown>> {
   const token = requireApiToken()
-  const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), init?.timeoutMs ?? 25_000)
+  const timeout = init?.timeoutMs ?? 25_000
   try {
-    const res = await fetch(`${secrets.apiUrl}${path}`, {
+    const res = await sendThrough(`${secrets.apiUrl}${path}`, {
       method: init?.method || 'GET',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -314,7 +621,7 @@ async function request(
         Accept: 'application/json',
       },
       body: init?.body === undefined ? undefined : JSON.stringify(init.body),
-      signal: controller.signal,
+      timeoutMs: timeout,
     })
 
     const json = (await res.json().catch(() => null)) as RawCollection | null

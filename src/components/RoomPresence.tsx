@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../lib/auth'
-import { onRainShare, pendingRains, roomSeats, enterRoom, leaveRoom, myRainShares, claimRain, floatRoom, type Seat } from '../lib/room'
+import {
+  onRainShare, pendingRains, roomSeats, enterRoom, leaveRoom, myRainShares,
+  claimRain, floatRoom, myRainAllowance, type Seat, type RainAllowance,
+} from '../lib/room'
 import { money } from '../lib/format'
 import { sfx } from '../lib/sound'
 import { IconClose, IconUser, IconBolt } from './Icons'
@@ -32,14 +35,18 @@ export function RoomPresence({
   const [expanded, setExpanded] = useState(false)
   const [pending, setPending] = useState({ count: 0, total_px: 0 })
   const [shares, setShares] = useState<{ rain_id: string; amount_px: number }[]>([])
+  const [allowance, setAllowance] = useState<RainAllowance | null>(null)
   const [busy, setBusy] = useState(false)
 
   /** Seats have to be refreshed on a timer: the TTL is what makes them real. */
   const refresh = useCallback(async () => {
-    const [roster, p, s] = await Promise.all([roomSeats('lobby'), pendingRains(), myRainShares()])
+    const [roster, p, s, a] = await Promise.all([
+      roomSeats('lobby'), pendingRains(), myRainShares(), myRainAllowance(),
+    ])
     setSeats(roster)
     setPending(p)
     setShares(s)
+    setAllowance(a)
   }, [])
 
   useEffect(() => {
@@ -108,6 +115,21 @@ export function RoomPresence({
               </button>
             ))}
           </div>
+        </div>
+      )}
+
+      {/*
+        The allowance, shown only once it starts to matter. A player who can
+        receive their full daily amount does not need a number in their face; one
+        who is halfway through does, before a rain lands they cannot collect.
+      */}
+      {allowance && allowance.cap_px > 0 && allowance.left_px < allowance.cap_px && (
+        <div className={`px-3 py-1 text-[9.5px] ${
+          allowance.left_px === 0 ? 'bg-amber-500/10 text-amber-300' : 'text-slate-500'
+        }`}>
+          {allowance.left_px === 0
+            ? 'You have reached today\'s limit for receiving floats. It resets on a rolling 24 hours.'
+            : `You can still receive ${money(allowance.left_px)} of floats today.`}
         </div>
       )}
 

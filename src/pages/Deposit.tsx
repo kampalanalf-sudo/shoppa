@@ -1,37 +1,48 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../lib/auth'
 import { supabase } from '../lib/supabase'
-import { collect, usePaymentPoll } from '../lib/payments'
 import {
-  cancelDepositRequest, createDepositRequest, currentDepositRequest, giftLink, type DepositRequest,
+  cancelDepositRequest, cancelMerchantDeposit, createDepositRequest, createMerchantDeposit,
+  currentDepositRequest, giftLink, merchantDepositStatus, merchantPayDetails, myMerchantDeposit,
+  type DepositRequest, type MerchantDeposit, type MerchantDetails,
 } from '../lib/deposits'
 import { money, timeAgo } from '../lib/format'
 import { sfx } from '../lib/sound'
 import { MIN_BET } from '../lib/currency'
 import { IconBolt, IconCheck, IconChevronLeft, IconCopy, IconShield } from '../components/Icons'
 import { PermissionsCard } from '../components/Permissions'
-import { confirmationFor } from '../lib/native'
 
 /*
  * Deposit.
  *
- * THE NUMBER IS NOT EDITABLE, AND THAT IS THE POINT
+ * WHY THERE IS NO PROMPT ON YOUR PHONE ANY MORE
  *
- * This page used to have, buried in the wallet sheet, an amount box and a free
- * phone field. A free phone field on a deposit screen can be typed into with any
- * number — a friend's, a typo, a stranger's — and the money then leaves the
- * player's phone and lands in a wallet they are not signed into. The requirement
- * is that the account's own number is used and shown, not typed.
+ * This page used to charge the player's own mobile-money number through the
+ * gateway. The gateway now refuses this server's address — a fixed-egress proxy
+ * is the durable fix and is not in place yet — so the collection rail is a
+ * merchant code instead. Money goes straight into the MTN merchant account and
+ * the balance is released when a person matches the payment.
  *
- * So: the number comes from the profile, is rendered as read-only, and if it is
- * missing the page asks for it ONCE (that is the only way to have an own number
- * at all) and then locks it. The server is not told a phone number for a normal
- * deposit at all — `collect` is called with the number the profile holds.
+ * That is a different kind of guarantee, and the page says so rather than
+ * pretending otherwise:
+ *
+ *   GATEWAY      the network calls us back, so the balance moves on its own.
+ *   MERCHANT CODE the network calls nobody. A payment is a line on a statement,
+ *                 and someone has to read it.
+ *
+ * The dangerous thing to build here would be a page that credits on the player's
+ * word. That is a money printer: type a code, say you paid, play for free. So the
+ * credit is not reachable from this file at all — `mark_merchant_deposit_paid` is
+ * `service_role` only, and the console calls it after an admin has read the
+ * statement. All this screen can do is make the payment easy to match: one
+ * reference per payment, printed large, quoteable over the phone, and the exact
+ * amount the player said they would send.
  */
 
 const PRESETS = [5000, 10000, 25000, 50000, 100000]
-const MIN_TOPUP = 500
-const MAX_TOPUP = 5_000_000
+/** Fallbacks only — the live numbers come from `gaming_settings`. */
+const FALLBACK_MIN = 1000
+const FALLBACK_MAX = 5_000_000
 
 /** Ugandan mobile-money shape: 07XXXXXXXX, 2567XXXXXXXX or +2567XXXXXXXX. */
 const normalise = (raw: string) => {
@@ -40,11 +51,6 @@ const normalise = (raw: string) => {
   if (digits.startsWith('0')) return `256${digits.slice(1)}`
   if (digits.length === 9) return `256${digits}`
   return digits
-}
-const pretty = (raw: string) => {
-  const d = normalise(raw)
-  if (!d.startsWith('256') || d.length !== 12) return raw
-  return `0${d.slice(3, 6)} ${d.slice(6, 9)} ${d.slice(9)}`
 }
 const validNumber = (raw: string) => {
   const d = normalise(raw)
@@ -57,32 +63,48 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
   const [open, setOpen] = useState<'deposit' | 'float-me'>('deposit')
   const [ugx, setUgx] = useState(10000)
 
-  // The own number. `profile.phone` when it exists; an entry box only until it
-  // does.
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [copied, setCopied] = useState<'code' | 'link' | 'merchant' | 'ref' | null>(null)
+
+  // The phone is no longer charged, but the operator matches a statement line
+  // faster when the account has one on file. Asked for once, then locked.
   const storedPhone = profile?.phone ?? ''
   const [enteringPhone, setEnteringPhone] = useState(false)
   const [phoneDraft, setPhoneDraft] = useState('')
   const [savingPhone, setSavingPhone] = useState(false)
 
-  const [busy, setBusy] = useState(false)
-  // When the phone's own confirmation text arrived, if it has: a timestamp only,
-  // so the screen can say the network has spoken.
-  const [smsSeen, setSmsSeen] = useState<number | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [reference, setReference] = useState<string | null>(null)
-  const poll = usePaymentPoll(reference)
+  // merchant-code state
+  const [details, setDetails] = useState<MerchantDetails | null>(null)
+  const [deposit, setDeposit] = useState<MerchantDeposit | null>(null)
+  const [credited, setCredited] = useState<MerchantDeposit | null>(null)
 
   // "Float Me" state
   const [request, setRequest] = useState<DepositRequest | null>(null)
   const [requestBusy, setRequestBusy] = useState(false)
   const [requestError, setRequestError] = useState<string | null>(null)
-  const [copied, setCopied] = useState<'code' | 'link' | null>(null)
 
   const balance = wallet?.balance_px ?? 0
-  const own = storedPhone
-  const ownOk = validNumber(own)
+  const ownOk = validNumber(storedPhone)
 
-  // The live request, so a player who already sent a code sees it, not an error.
+  const min = details?.min_ugx ?? FALLBACK_MIN
+  const max = details?.max_ugx ?? FALLBACK_MAX
+
+  // Where to pay, and whether there is already a reference from before the refresh.
+  useEffect(() => {
+    let live = true
+    void (async () => {
+      const [d, mine] = await Promise.all([merchantPayDetails(), myMerchantDeposit()])
+      if (!live) return
+      if (d) setDetails(d)
+      if (mine) {
+        setDeposit(mine)
+        setUgx(mine.amount_ugx)
+      }
+    })()
+    return () => { live = false }
+  }, [])
+
   const loadRequest = useCallback(async () => {
     try {
       setRequest(await currentDepositRequest())
@@ -92,15 +114,34 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
   }, [])
   useEffect(() => { void loadRequest() }, [loadRequest])
 
+  // The reference turning credited is what the player is waiting for. Nothing is
+  // assumed: the balance is refreshed only when the server says the row is paid.
+  const pollRef = useRef<string | null>(null)
   useEffect(() => {
-    if (poll.state === 'completed') {
-      sfx.bigwin()
-      void refreshWallet()
+    const code = deposit?.code
+    if (!code || deposit?.status !== 'awaiting_payment') {
+      pollRef.current = null
+      return
     }
-    if (poll.state === 'failed') setError(poll.detail?.failureReason || 'The payment was not completed.')
-  }, [poll.state, poll.detail?.failureReason, refreshWallet])
+    pollRef.current = code
+    const t = window.setInterval(() => {
+      void (async () => {
+        if (pollRef.current !== code) return
+        const row = await merchantDepositStatus(code)
+        if (!row || pollRef.current !== code) return
+        if (row.status === 'credited') {
+          pollRef.current = null
+          setCredited(row)
+          setDeposit(null)
+          sfx.bigwin()
+          void refreshWallet()
+        }
+      })()
+    }, 10_000)
+    return () => window.clearInterval(t)
+  }, [deposit?.code, deposit?.status, refreshWallet])
 
-  // The request turning paid is what the requester is waiting for, so watch it.
+  // The Float Me request turning paid, same rule.
   useEffect(() => {
     if (!request || request.status !== 'pending') return
     const t = window.setInterval(() => {
@@ -124,25 +165,6 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
     return () => window.clearInterval(t)
   }, [request, refreshWallet, user])
 
-  /*
-   * A deposit the network has already confirmed.
-   *
-   * While a payment is pending, the confirmation text on the player's own phone is
-   * the fastest evidence available — faster than the webhook round-trip. It is used
-   * ONLY to refresh the balance and say so: the credit itself comes from the
-   * webhook, so a forged message changes nothing but the wording on this screen.
-   */
-  useEffect(() => {
-    if (poll.state !== 'pending') return
-    const t = window.setInterval(() => {
-      const hit = confirmationFor(ugx)
-      if (!hit) return
-      void refreshWallet()
-      setSmsSeen(hit.date)
-    }, 3000)
-    return () => window.clearInterval(t)
-  }, [poll.state, ugx, refreshWallet])
-
   const savePhone = async () => {
     if (!validNumber(phoneDraft)) {
       setError('Enter a Ugandan mobile money number, for example 0758 443 666.')
@@ -160,27 +182,32 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
     }
   }
 
-  const startDeposit = async () => {
+  const getReference = async () => {
     setError(null)
-    if (!ownOk) {
-      setError('Add your mobile money number first — deposits are charged to your own number.')
-      setEnteringPhone(true)
-      return
-    }
-    if (ugx < MIN_TOPUP) { setError(`The minimum deposit is UGX ${money(MIN_TOPUP)}.`); return }
-    if (ugx > MAX_TOPUP) { setError(`The maximum deposit is UGX ${money(MAX_TOPUP)}.`); return }
+    if (ugx < min) { setError(`The smallest merchant deposit is UGX ${money(min)}.`); return }
+    if (ugx > max) { setError(`The largest merchant deposit is UGX ${money(max)}.`); return }
 
     setBusy(true)
     try {
-      // The number is the profile's, not a field this page can be typed into.
-      const res = await collect({
-        amount: Math.round(ugx),
-        currency: 'UGX',
-        phone: own,
-        description: `FloatBet deposit ${money(ugx)} UGX`,
-      })
-      setReference(res.reference)
+      const created = await createMerchantDeposit(ugx)
+      setDeposit(created)
+      setCredited(null)
       sfx.click()
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const cancelMine = async () => {
+    if (!deposit) return
+    setBusy(true)
+    setError(null)
+    try {
+      await cancelMerchantDeposit(deposit.code)
+      pollRef.current = null
+      setDeposit(null)
     } catch (e) {
       setError((e as Error).message)
     } finally {
@@ -190,7 +217,7 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
 
   const askForFloatMe = async () => {
     setRequestError(null)
-    if (ugx < MIN_TOPUP) { setRequestError(`The minimum is UGX ${money(MIN_TOPUP)}.`); return }
+    if (ugx < min) { setRequestError(`The minimum is UGX ${money(min)}.`); return }
     setRequestBusy(true)
     try {
       const created = await createDepositRequest(ugx)
@@ -216,16 +243,19 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
     }
   }
 
-  const copy = async (what: 'code' | 'link') => {
-    if (!request) return
-    const text = what === 'code' ? request.code : giftLink(request.code)
+  const copyText = async (text: string, what: NonNullable<typeof copied>) => {
     try {
       await navigator.clipboard.writeText(text)
       setCopied(what)
       window.setTimeout(() => setCopied(null), 1600)
     } catch {
-      setRequestError('Copy did not work — select the code and copy it by hand.')
+      setError('Copy did not work — select the number and copy it by hand.')
     }
+  }
+
+  const copy = async (what: 'code' | 'link') => {
+    if (!request) return
+    await copyText(what === 'code' ? request.code : giftLink(request.code), what)
   }
 
   const expiry = useMemo(() => {
@@ -236,7 +266,16 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
     return h >= 1 ? `${h}h left` : `${Math.max(1, Math.floor(ms / 60_000))}m left`
   }, [request])
 
-  const waiting = poll.state === 'pending'
+  const depositExpiry = useMemo(() => {
+    if (!deposit) return ''
+    const ms = new Date(deposit.expires_at).getTime() - Date.now()
+    if (ms <= 0) return 'expired'
+    const h = Math.floor(ms / 3_600_000)
+    return h >= 1 ? `${h}h left` : `${Math.max(1, Math.floor(ms / 60_000))}m left`
+  }, [deposit])
+
+  const code = details?.code || '19183723'
+  const network = details?.network || 'MTN'
 
   return (
     <div className="mx-auto w-full max-w-[520px] px-3 py-4">
@@ -248,12 +287,12 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
         <div className="border-b border-white/[0.07] bg-gradient-to-br from-neon-lime/[0.10] via-transparent to-transparent px-4 py-3.5">
           <h1 className="text-[17px] font-black text-white">Deposit</h1>
           <p className="mt-0.5 text-[11.5px] text-slate-400">
-            Balance <span className="num font-bold text-white">UGX {money(balance)}</span> · credited only when the network confirms
+            Balance <span className="num font-bold text-white">UGX {money(balance)}</span> · credited once the payment is matched
           </p>
         </div>
 
         <div className="flex gap-1 border-b border-white/[0.07] p-1.5">
-          {([['deposit', 'Pay myself'], ['float-me', 'Float Me']] as const).map(([id, label]) => (
+          {([['deposit', `Pay ${network} code`], ['float-me', 'Float Me']] as const).map(([id, label]) => (
             <button
               key={id}
               type="button"
@@ -269,68 +308,62 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
 
         <div className="space-y-3 p-4">
           {/* ---------------------------------------------------- amount --- */}
-          <div>
-            <p className="label">Amount (UGX)</p>
-            <div className="mb-1.5 grid grid-cols-5 gap-1">
-              {PRESETS.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => setUgx(p)}
-                  className={`num rounded-lg border py-1.5 text-[10.5px] font-bold transition ${
-                    ugx === p ? 'border-neon-lime bg-neon-lime/15 text-neon-lime' : 'border-white/10 bg-white/[0.02] text-slate-400'
-                  }`}
-                >
-                  {money(p)}
-                </button>
-              ))}
-            </div>
-            <input
-              inputMode="decimal"
-              value={ugx}
-              onChange={(e) => setUgx(Math.max(0, Math.round(Number(e.target.value.replace(/[^0-9]/g, '')) || 0)))}
-              className="field num !text-[16px] font-bold"
-              aria-label="Deposit amount in UGX"
-            />
-          </div>
-
-          {/* ------------------------------------------------- the number --- */}
-          <div>
-            <p className="label">
-              <span>Your mobile money number</span>
-              {ownOk && !enteringPhone && (
-                <span className="normal-case tracking-normal text-slate-500">from your account · not editable</span>
-              )}
-            </p>
-
-            {enteringPhone || !ownOk ? (
-              <>
-                <div className="flex gap-2">
-                  <input
-                    value={phoneDraft}
-                    onChange={(e) => setPhoneDraft(e.target.value)}
-                    placeholder="0758 443 666"
-                    inputMode="tel"
-                    className="field"
-                    aria-label="Your mobile money number"
-                  />
-                  <button type="button" onClick={() => void savePhone()} disabled={savingPhone} className="btn-dark shrink-0 !px-3">
-                    {savingPhone ? 'Saving…' : 'Save'}
+          {!(open === 'deposit' && deposit) && (
+            <div>
+              <p className="label">Amount (UGX)</p>
+              <div className="mb-1.5 grid grid-cols-5 gap-1">
+                {PRESETS.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    onClick={() => setUgx(p)}
+                    className={`num rounded-lg border py-1.5 text-[10.5px] font-bold transition ${
+                      ugx === p ? 'border-neon-lime bg-neon-lime/15 text-neon-lime' : 'border-white/10 bg-white/[0.02] text-slate-400'
+                    }`}
+                  >
+                    {money(p)}
                   </button>
-                </div>
-                <p className="mt-1 text-[10px] text-slate-500">
-                  {normalise(phoneDraft) && validNumber(phoneDraft) ? `Will be charged as ${pretty(phoneDraft)} — MTN or Airtel.` : 'MTN or Airtel. Set once; it is then locked to your account.'}
-                </p>
-              </>
-            ) : (
-              <div className="flex items-center justify-between rounded-lg border border-white/[0.09] bg-white/[0.03] px-3 py-2.5">
-                <span className="num text-[14px] font-bold text-white">{pretty(own)}</span>
-                <span className="flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-400">
-                  <IconCheck size={12} /> locked
-                </span>
+                ))}
               </div>
-            )}
-          </div>
+              <input
+                inputMode="decimal"
+                value={ugx}
+                onChange={(e) => setUgx(Math.max(0, Math.round(Number(e.target.value.replace(/[^0-9]/g, '')) || 0)))}
+                className="field num !text-[16px] font-bold"
+                aria-label="Deposit amount in UGX"
+              />
+            </div>
+          )}
+
+          {/* ------------------------------------------------ the number --- */}
+          {enteringPhone || !ownOk ? (
+            <div>
+              <p className="label">
+                <span>Your mobile money number</span>
+                <span className="normal-case tracking-normal text-slate-500">optional · helps us match your payment faster</span>
+              </p>
+              <div className="flex gap-2">
+                <input
+                  value={phoneDraft}
+                  onChange={(e) => setPhoneDraft(e.target.value)}
+                  placeholder="0758 443 666"
+                  inputMode="tel"
+                  className="field"
+                  aria-label="Your mobile money number"
+                />
+                <button type="button" onClick={() => void savePhone()} disabled={savingPhone} className="btn-dark shrink-0 !px-3">
+                  {savingPhone ? 'Saving…' : 'Save'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between rounded-lg border border-white/[0.09] bg-white/[0.03] px-3 py-2">
+              <span className="text-[10.5px] text-slate-500">Number on file</span>
+              <span className="num text-[12px] font-bold text-slate-300">
+                {storedPhone.startsWith('256') ? `0${storedPhone.slice(3)}` : storedPhone}
+              </span>
+            </div>
+          )}
 
           {error && (
             <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-2 text-[11.5px] text-rose-200">
@@ -338,60 +371,131 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
             </div>
           )}
 
-          {/* ------------------------------------------------ pay myself --- */}
+          {/* ------------------------------------------ merchant code --- */}
           {open === 'deposit' && (
             <>
-              {!reference ? (
-                <>
+              {credited ? (
+                <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/[0.08] px-3 py-3 text-center">
+                  {/*
+                    The credited figure is the server's, never the requested one:
+                    an operator credits what the statement shows, and telling the
+                    player their own number back would hide a shortfall.
+                  */}
+                  <p className="flex items-center justify-center gap-1.5 text-[13px] font-bold text-emerald-300">
+                    <IconCheck size={14} /> Payment matched — {money(credited.credited_px ?? 0)} PX credited
+                  </p>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {credited.credited_px
+                      ? `UGX ${money(Math.round(credited.credited_px / 10))}`
+                      : `UGX ${money(credited.amount_ugx)}`}
+                    {' · '}reference {credited.code}. Your balance has been updated.
+                  </p>
                   <button
                     type="button"
-                    onClick={() => void startDeposit()}
-                    disabled={busy}
-                    className="btn-primary w-full !py-3 !text-[13px] disabled:opacity-60"
+                    onClick={() => { setCredited(null); setUgx(10000) }}
+                    className="btn-ghost mt-2.5 w-full !py-2 !text-[12px]"
                   >
-                    {busy ? 'Starting…' : `Deposit ${money(ugx)} UGX`}
-                  </button>
-                  <p className="flex items-start gap-1.5 text-[9.5px] leading-relaxed text-slate-600">
-                    <IconShield size={11} className="mt-0.5 shrink-0 text-emerald-500" />
-                    You approve a prompt on {ownOk ? pretty(own) : 'your phone'}. Your balance moves only after the network confirms.
-                  </p>
-                </>
-              ) : waiting ? (
-                <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-3 text-center">
-                  <div className="mx-auto mb-2 h-8 w-8 animate-spin rounded-full border-2 border-neon-lime/25 border-t-neon-lime" />
-                  <p className="text-[13px] font-bold text-white">Check your phone and approve</p>
-                  <p className="mt-1 text-[11px] text-slate-500">{pretty(own)} · {Math.floor(poll.elapsed / 1000)}s</p>
-                  {smsSeen && (
-                    <p className="mt-1.5 text-[10.5px] font-semibold text-emerald-300">
-                      The network's confirmation text arrived — refreshing your balance.
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-3 text-center">
-                  {poll.state === 'completed' ? (
-                    <>
-                      <p className="flex items-center justify-center gap-1.5 text-[13px] font-bold text-emerald-300">
-                        <IconCheck size={14} /> Deposit confirmed
-                      </p>
-                      <p className="mt-1 text-[11px] text-slate-500">UGX {money(ugx)} added to your balance.</p>
-                    </>
-                  ) : (
-                    <>
-                      <p className="text-[13px] font-bold text-amber-300">
-                        {poll.state === 'failed' ? 'Payment failed' : 'Still waiting'}
-                      </p>
-                      <p className="mt-1 text-[11px] text-slate-500">
-                        {poll.state === 'failed'
-                          ? 'Nothing was charged. Try again.'
-                          : 'If you approved it, the balance updates on its own.'}
-                      </p>
-                    </>
-                  )}
-                  <button type="button" onClick={() => { setReference(null); setError(null) }} className="btn-ghost mt-2.5 w-full !py-2 !text-[12px]">
                     Deposit again
                   </button>
                 </div>
+              ) : deposit ? (
+                <>
+                  {/*
+                    The reference is the whole product. It is printed larger than
+                    anything else on the page because the player is going to read
+                    it into a phone keypad, and a wrong character costs a day.
+                  */}
+                  <div className="rounded-xl border border-neon-lime/30 bg-neon-lime/[0.07] px-3 py-3 text-center">
+                    <p className="text-[10px] font-bold uppercase tracking-[.18em] text-neon-lime/70">Payment reference</p>
+                    <p className="num mt-1 text-[30px] font-black tracking-[.16em] text-white">{deposit.code}</p>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      Send <b className="text-white">UGX {money(deposit.amount_ugx)}</b> · {depositExpiry}
+                    </p>
+                  </div>
+
+                  <div className="rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] pb-2">
+                      <span className="text-[10.5px] text-slate-500">{network} merchant code</span>
+                      <span className="num text-[15px] font-black tracking-wider text-white">{code}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 pt-2">
+                      <span className="text-[10.5px] text-slate-500">Account name</span>
+                      <span className="text-[12px] font-bold text-white">{details?.account_name || 'FloatBet'}</span>
+                    </div>
+                  </div>
+
+                  <ol className="space-y-1.5 rounded-lg bg-black/25 px-3 py-2.5 text-[11px] leading-relaxed text-slate-300">
+                    <li><span className="font-bold text-white">1.</span> Dial <span className="num font-bold">*165#</span> → Pay merchant.</li>
+                    <li><span className="num font-bold text-white">2.</span> Enter merchant code <span className="num font-bold text-white">{code}</span>.</li>
+                    <li><span className="num font-bold text-white">3.</span> Enter <span className="num font-bold text-white">UGX {money(deposit.amount_ugx)}</span>.</li>
+                    <li><span className="num font-bold text-white">4.</span> When asked for a reason or reference, enter <span className="num font-bold tracking-wider text-neon-lime">{deposit.code}</span>.</li>
+                  </ol>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button type="button" onClick={() => void copyText(deposit.code, 'ref')} className="btn-dark flex items-center justify-center gap-1.5 !py-2.5 !text-[12px]">
+                      <IconCopy size={13} /> {copied === 'ref' ? 'Copied' : 'Copy reference'}
+                    </button>
+                    <button type="button" onClick={() => void copyText(code, 'merchant')} className="btn-dark flex items-center justify-center gap-1.5 !py-2.5 !text-[12px]">
+                      <IconCopy size={13} /> {copied === 'merchant' ? 'Copied' : 'Copy code'}
+                    </button>
+                  </div>
+
+                  <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/25 bg-amber-500/[0.07] px-2.5 py-2">
+                    <IconShield size={12} className="mt-0.5 shrink-0 text-amber-400" />
+                    <p className="text-[10.5px] leading-relaxed text-amber-100/90">
+                      Your balance is credited when we match your payment on the {network} statement —
+                      not automatically. It is usually within minutes during the day. If you sent money
+                      <b> without</b> the reference, tell support your reference code and the amount.
+                    </p>
+                  </div>
+
+                  <p className="text-center text-[10.5px] text-slate-500">
+                    Waiting for the payment… this page updates on its own.
+                  </p>
+
+                  <button
+                    type="button"
+                    onClick={() => void cancelMine()}
+                    disabled={busy}
+                    className="btn-ghost w-full !py-2 !text-[11.5px] disabled:opacity-50"
+                  >
+                    Cancel this reference
+                  </button>
+                </>
+              ) : details && !details.enabled ? (
+                <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-3 text-center">
+                  <p className="text-[13px] font-bold text-white">Deposits are paused</p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    They are being switched back on shortly. Try again in a few minutes.
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10.5px] text-slate-500">{network} merchant code</span>
+                      <span className="num text-[16px] font-black tracking-wider text-white">{code}</span>
+                    </div>
+                    <div className="mt-2 flex items-center justify-between gap-2 border-t border-white/[0.06] pt-2">
+                      <span className="text-[10.5px] text-slate-500">Account name</span>
+                      <span className="text-[12px] font-bold text-white">{details?.account_name || 'FloatBet'}</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void getReference()}
+                    disabled={busy}
+                    className="btn-primary w-full !py-3 !text-[13px] disabled:opacity-60"
+                  >
+                    {busy ? 'Getting a reference…' : `Get a reference for UGX ${money(ugx)}`}
+                  </button>
+                  <p className="flex items-start gap-1.5 text-[9.5px] leading-relaxed text-slate-600">
+                    <IconShield size={11} className="mt-0.5 shrink-0 text-emerald-500" />
+                    You pay into the {network} merchant account above, then quote the reference we give
+                    you. The reference is how your payment is found — without it, we are guessing.
+                  </p>
+                </>
               )}
             </>
           )}
@@ -488,7 +592,7 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
       </div>
 
       <p className="mt-3 text-center text-[10px] text-slate-600">
-        Minimum deposit UGX {money(MIN_TOPUP)} · Minimum bet UGX {money(MIN_BET)} · 25+ · Play responsibly.
+        Minimum deposit UGX {money(min)} · Minimum bet UGX {money(MIN_BET)} · 25+ · Play responsibly.
       </p>
       {request?.created_at && (
         <p className="mt-1 text-center text-[9.5px] text-slate-700">
