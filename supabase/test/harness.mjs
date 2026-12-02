@@ -178,9 +178,25 @@ export async function migrate(db, { verbose = false } = {}) {
   return { failures, passes };
 }
 
-/** Act as a given user for the next statements. */
+/**
+ * Act as a given user for the next statements.
+ *
+ * `null` means SIGNED OUT — and it must genuinely clear the identity. PGlite's
+ * `set_config(..., false)` sets the value for the test session, and passing an
+ * empty string does NOT clear it: the previous setting survives. A test that
+ * called `as(db, null)` to check "a signed-out caller cannot do this" was
+ * therefore still signed in as the last user, and every such check silently
+ * asserted the opposite of what it claimed.
+ *
+ * Resetting to '' and then to NULL is the pair that actually clears it.
+ */
 export async function as(db, userId) {
-  await db.exec(`select set_config('test.uid', '${userId ?? ""}', false)`);
+  if (userId === null || userId === undefined || userId === "") {
+    await db.exec(`select set_config('test.uid', '', false)`);
+    await db.exec(`select set_config('test.uid', null, false)`);
+    return;
+  }
+  await db.exec(`select set_config('test.uid', '${userId}', false)`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

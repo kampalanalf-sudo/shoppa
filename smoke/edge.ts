@@ -119,6 +119,8 @@ for (const [path, target] of [
   ['/api/admin/audit', 'admin-ops'], ['/api/admin/lookup', 'admin-ops'],
   ['/api/admin/players', 'admin-ops'], ['/api/admin/parked', 'admin-ops'],
   ['/api/admin/actions', 'admin-ops'],
+  ['/api/admin/deposits', 'admin-ops'], ['/api/admin/sms', 'admin-ops'],
+  ['/api/admin/messages', 'admin-ops'],
   ['/api/feed/sports', 'feed-sports'], ['/api/feed/settle', 'feed-settle'],
   ['/api/feed/sync', 'feed-sync'],
   ['/api/support/agents', 'support'], ['/api/support/thread', 'support'],

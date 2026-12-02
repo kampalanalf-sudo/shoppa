@@ -599,6 +599,102 @@ async function actions(req: Request, admin: string): Promise<Response> {
         return json({ ok: true, deposit: result })
       }
 
+      /* ------------------------------------------------ sms-relayed deposits ---
+       *
+       * The phone in the shop credits most deposits by itself. This is the
+       * remainder: the messages it could not resolve — no payer number, two
+       * possible numbers, an amount over the ceiling, or a number on two accounts.
+       *
+       * Releasing is a human saying "I have read this message and I know who paid".
+       * It is the only path from an ambiguous message to money, so it insists on
+       * both a specific account and a reason: the audit trail is what someone
+       * reads when a player disputes a balance in a month's time.
+       */
+      case 'release_sms': {
+        const id = typeof body.smsId === 'string' ? body.smsId.trim() : ''
+        if (!UUID.test(id)) return json({ error: 'invalid message id' }, 400)
+
+        const reason = (body.reason || '').trim()
+        if (reason.length < 8) return json({ error: 'say how you identified the payer' }, 400)
+
+        // Optionally point it at an account. Without one, release still credits the
+        // phone number that matched — the case of a message refused only because
+        // its amount was over the ceiling, where attribution was never in doubt.
+        const user = body.userId === undefined || body.userId === null || body.userId === ''
+          ? null
+          : String(body.userId)
+        if (user !== null && !UUID.test(user)) return json({ error: 'invalid player id' }, 400)
+
+        const result = await runRpc('release_sms_payment', {
+          p_id: id, p_admin: admin, p_user: user, p_reason: reason,
+        })
+        return json({ ok: true, payment: result })
+      }
+
+      case 'reject_sms': {
+        const id = typeof body.smsId === 'string' ? body.smsId.trim() : ''
+        if (!UUID.test(id)) return json({ error: 'invalid message id' }, 400)
+        const reason = (body.reason || '').trim()
+        if (reason.length < 8) return json({ error: 'a reason is required to reject a payment' }, 400)
+
+        const result = await runRpc('reject_sms_payment', {
+          p_id: id, p_admin: admin, p_reason: reason,
+        })
+        return json({ ok: true, payment: result })
+      }
+
+      /* ------------------------------------------------------- messages ---
+       *
+       * Broadcasts and direct messages. The audience is the whole decision, so it
+       * is validated here rather than left to the database: sending "maintenance
+       * tonight" to one player by mistake is merely useless, but sending an
+       * individual's private message to everyone cannot be undone — it is already
+       * on their screens.
+       */
+      case 'send_message': {
+        const title = (body.title || '').trim()
+        if (!title) return json({ error: 'a title is required' }, 400)
+        if (title.length > 80) return json({ error: 'keep the title under 80 characters' }, 400)
+
+        const text = (body.body || '').trim()
+        if (!text) return json({ error: 'a message body is required' }, 400)
+        if (text.length > 600) return json({ error: 'keep the message under 600 characters' }, 400)
+
+        const audience = body.audience === 'user' ? 'user' : 'all'
+
+        if (audience === 'user') {
+          const to = typeof body.userId === 'string' ? body.userId.trim() : ''
+          if (!UUID.test(to)) return json({ error: 'choose the player this message goes to' }, 400)
+
+          // An explicit confirm flag, because the two audiences are one click
+          // apart on screen and one of them cannot be taken back.
+          if (body.confirmAudience !== true) {
+            return json({ error: 'confirm this message is for a single player' }, 400)
+          }
+        }
+
+        const result = await runRpc('send_message', {
+          p_admin: admin,
+          p_title: title,
+          p_body: text,
+          p_audience: audience,
+          p_user: audience === 'user' ? String(body.userId).trim() : null,
+          p_tone: typeof body.tone === 'string' ? body.tone : 'info',
+          p_link: (body.link || '').trim() || null,
+          p_expires_hours: Number.isFinite(Number(body.expiresHours)) && Number(body.expiresHours) > 0
+            ? Math.trunc(Number(body.expiresHours))
+            : null,
+        })
+        return json({ ok: true, message: result })
+      }
+
+      case 'withdraw_message': {
+        const id = typeof body.messageId === 'string' ? body.messageId.trim() : ''
+        if (!UUID.test(id)) return json({ error: 'invalid message id' }, 400)
+        const result = await runRpc('withdraw_message', { p_id: id, p_admin: admin })
+        return json({ ok: true, message: result })
+      }
+
       case 'reverse_deposit': {
         const code = typeof body.depositCode === 'string' ? body.depositCode.trim().toUpperCase() : ''
         if (!/^[A-Z0-9]{8}$/.test(code)) return json({ error: 'invalid deposit reference' }, 400)
@@ -820,6 +916,38 @@ async function players(url: URL): Promise<Response> {
  * The player's phone is included because a statement shows a number, not a
  * username — without it the operator is matching by amount and hope.
  */
+/** What the relay could not resolve, plus the recent history an admin checks against. */
+async function smsQueue(url: URL): Promise<Response> {
+  const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 500)
+  const db = svc()
+
+  const { data, error } = await db.rpc('sms_payment_queue', { p_limit: limit })
+  if (error) return json({ error: 'could not load the SMS queue' }, 502)
+
+  const { data: recent } = await db
+    .from('sms_payments')
+    .select('id,mtn_reference,payer_phone,amount_ugx,status,received_at,credited_px,user_id')
+    .in('status', ['credited', 'rejected'])
+    .order('received_at', { ascending: false })
+    .limit(limit)
+
+  // The switch, so the screen can say "deposits are off" rather than showing an
+  // empty queue beside a relay that is quietly turning everything away.
+  const { data: settings } = await db
+    .from('gaming_settings')
+    .select('sms_deposit_enabled,sms_auto_credit,sms_max_credit_px,sms_daily_credit_px,merchant_pay_code')
+    .maybeSingle()
+
+  return json({ rows: data ?? [], recent: recent ?? [], settings: settings ?? null })
+}
+
+async function messageLog(url: URL): Promise<Response> {
+  const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 500)
+  const { data, error } = await svc().rpc('message_log', { p_limit: limit })
+  if (error) return json({ error: 'could not load the message log' }, 502)
+  return json({ rows: data ?? [] })
+}
+
 async function depositQueue(url: URL): Promise<Response> {
   const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 500)
   const db = svc()
@@ -970,6 +1098,8 @@ Deno.serve(async (req) => {
       if (op === 'floats') return await floats(url)
       if (op === 'parked') return await parkedList(url)
       if (op === 'deposits') return await depositQueue(url)
+      if (op === 'sms') return await smsQueue(url)
+      if (op === 'messages') return await messageLog(url)
       return json({ error: 'unknown operation' }, 400)
     }
 

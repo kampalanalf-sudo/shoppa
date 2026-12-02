@@ -46,3 +46,14 @@ verify_jwt = false
 # raw form body is the only gate that can admit it, and it fails closed when
 # TWILIO_AUTH_TOKEN is unset.
 verify_jwt = false
+
+[functions.sms-relay]
+# The caller is the phone in the shop, which has no Supabase JWT and never will.
+# The HMAC over the body is the gate, and it fails closed when SMS_RELAY_SECRET
+# is unset — see supabase/functions/sms-relay/index.ts.
+verify_jwt = false
+# Not reachable from a browser at all: this function mints credit, so the only
+# thing that may call it is the relay, and rate is bounded per minute so a stolen
+# secret cannot be used as a fast money printer.
+[functions.sms-relay.rate_limit]
+per_minute = 60

@@ -4,7 +4,8 @@ import { supabase } from '../lib/supabase'
 import {
   cancelDepositRequest, cancelMerchantDeposit, createDepositRequest, createMerchantDeposit,
   currentDepositRequest, giftLink, merchantDepositStatus, merchantPayDetails, myMerchantDeposit,
-  type DepositRequest, type MerchantDeposit, type MerchantDetails,
+  myPayReference,
+  type DepositRequest, type MerchantDeposit, type MerchantDetails, type PayReference,
 } from '../lib/deposits'
 import { money, timeAgo } from '../lib/format'
 import { sfx } from '../lib/sound'
@@ -65,7 +66,9 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [copied, setCopied] = useState<'code' | 'link' | 'merchant' | 'ref' | null>(null)
+  const [copied, setCopied] = useState<'code' | 'link' | 'merchant' | 'ref' | 'phone' | null>(null)
+  // The number the player pays FROM, which is what we match the payment on.
+  const [payRef, setPayRef] = useState<PayReference | null>(null)
 
   // The phone is no longer charged, but the operator matches a statement line
   // faster when the account has one on file. Asked for once, then locked.
@@ -94,7 +97,10 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
   useEffect(() => {
     let live = true
     void (async () => {
-      const [d, mine] = await Promise.all([merchantPayDetails(), myMerchantDeposit()])
+      const [d, mine, ref] = await Promise.all([
+        merchantPayDetails(), myMerchantDeposit(), myPayReference(),
+      ])
+      setPayRef(ref)
       if (!live) return
       if (d) setDetails(d)
       if (mine) {
@@ -426,9 +432,21 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
                       <span className="text-[10.5px] text-slate-500">{network} merchant code</span>
                       <span className="num text-[15px] font-black tracking-wider text-white">{code}</span>
                     </div>
-                    <div className="flex items-center justify-between gap-2 pt-2">
+                    <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] py-2">
                       <span className="text-[10.5px] text-slate-500">Account name</span>
                       <span className="text-[12px] font-bold text-white">{details?.account_name || 'FloatBet'}</span>
+                    </div>
+                    {/*
+                      The number they pay FROM, because that is now what identifies
+                      the payment. It is shown in local form — 0772… not 256772… —
+                      because it is a number they will read out and compare against
+                      the one on their own handset, and the two must look the same.
+                    */}
+                    <div className="flex items-center justify-between gap-2 pt-2">
+                      <span className="text-[10.5px] text-slate-500">Your account number</span>
+                      <span className="num text-[13px] font-black tracking-wide text-neon-lime">
+                        {payRef?.local || payRef?.phone || storedPhone || 'set your number'}
+                      </span>
                     </div>
                   </div>
 
@@ -436,8 +454,34 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
                     <li><span className="font-bold text-white">1.</span> Dial <span className="num font-bold">*165#</span> → Pay merchant.</li>
                     <li><span className="num font-bold text-white">2.</span> Enter merchant code <span className="num font-bold text-white">{code}</span>.</li>
                     <li><span className="num font-bold text-white">3.</span> Enter <span className="num font-bold text-white">UGX {money(deposit.amount_ugx)}</span>.</li>
-                    <li><span className="num font-bold text-white">4.</span> When asked for a reason or reference, enter <span className="num font-bold tracking-wider text-neon-lime">{deposit.code}</span>.</li>
+                    <li>
+                      <span className="font-bold text-white">4.</span> Approve it. The name on your
+                      mobile-money account is what we match your payment on, so it must be your own.
+                    </li>
                   </ol>
+
+                  {/*
+                    What actually ties a payment to this account.
+
+                    It is NOT the number, which is what this screen used to claim. A
+                    real MTN merchant confirmation carries the payer's NAME and no
+                    number at all — verified against a live message. So the honest
+                    instruction is: make your account name look like the name on the
+                    SIM you will pay from. That is what the person matching payments
+                    will see, and it is what makes the credit land without a wait.
+                  */}
+                  <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-2">
+                    <IconShield size={12} className="mt-0.5 shrink-0 text-amber-400" />
+                    <p className="text-[10.5px] leading-relaxed text-amber-100/90">
+                      <b>Your name on this account must match your mobile-money name.</b>{' '}
+                      MTN&apos;s confirmation tells us the name registered on the SIM that paid, not the
+                      number. If your account name is different, the payment still reaches us but a
+                      person has to match it — usually within the hour.
+                      {profile?.display_name
+                        ? ` We have you as “${profile.display_name}”.`
+                        : ' Set your name in your account settings before you pay.'}
+                    </p>
+                  </div>
 
                   <div className="grid grid-cols-2 gap-2">
                     <button type="button" onClick={() => void copyText(deposit.code, 'ref')} className="btn-dark flex items-center justify-center gap-1.5 !py-2.5 !text-[12px]">

@@ -10,12 +10,87 @@ import {
   IconBolt, IconChat, IconCheck, IconChevronDown, IconClose, IconCopy, IconEye, IconEyeOff, IconGift,
   IconHistory, IconHome, IconLive, IconMenu, IconMuted, IconSearch, IconShield, IconSpade, IconTrophy,
   IconVolume, IconWallet, IconDiamond, IconInfo, IconGrid, IconGamepad,
-  IconBall, IconKey, IconLogout, IconUser,
+  IconBall, IconKey, IconLogout, IconUser, IconBell,
 } from './Icons'
+import { myUnreadCount } from '../pages/Messages'
 import { CoinRain, Confetti, CountUp } from './Celebration'
 import { useAuth } from '../lib/auth'
 
 /* ------------------------------------------------------------------ Header */
+
+/**
+ * The message bell.
+ *
+ * IT FLASHES ONLY WHEN THERE IS SOMETHING TO SEE
+ *
+ * A badge that is always present trains people to ignore it. A bell that is quiet
+ * until a message arrives is a signal; one that animates on every page load is
+ * decoration. So the animation is tied to `unread > 0` and stops the moment the
+ * count reaches zero.
+ *
+ * IT DOES NOT POLL HARD
+ *
+ * Every 30 seconds, and only when the tab is visible. This is a message badge,
+ * not a live price — a request every second would cost more in battery and
+ * database load than the feature is worth, and the count is also refreshed on
+ * navigation. When a push channel exists this can become an event instead of a
+ * timer, and the surface will not have to change.
+ *
+ * RESPECTS REDUCED MOTION
+ *
+ * `animate-pulse` is suppressed under `motion-reduce`, and the dot is still
+ * visible — the count is the information, the pulsing is emphasis.
+ */
+function MessageBell({ onClick }: { onClick: () => void }) {
+  const [unread, setUnread] = useState(0)
+
+  useEffect(() => {
+    let live = true
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const tick = async () => {
+      if (document.visibilityState === 'visible') {
+        const n = await myUnreadCount()
+        // A failed call returns 0; if it stayed 0 the badge would vanish on a
+        // flaky network even though messages are waiting. Guard the transition:
+        // only a successful zero clears an existing count.
+        if (live) setUnread((cur) => (n > 0 ? n : cur === 0 ? 0 : cur))
+      }
+      if (live) timer = setTimeout(() => void tick(), 30_000)
+    }
+
+    void tick()
+    const onVisible = () => { if (document.visibilityState === 'visible') void tick() }
+    document.addEventListener('visibilitychange', onVisible)
+
+    return () => {
+      live = false
+      if (timer) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [])
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={unread > 0 ? `${unread} unread messages` : 'Messages'}
+      className="relative grid h-9 w-9 place-items-center rounded-full text-slate-400 transition hover:bg-white/5 hover:text-white"
+    >
+      <IconBell size={18} />
+      {unread > 0 && (
+        <>
+          {/* The halo behind the icon is what flashes; the badge itself stays still. */}
+          <span className="pointer-events-none absolute inset-0 animate-ping rounded-full bg-neon-lime/20 motion-reduce:animate-none" />
+          <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-rose-500 px-1 text-[9px] font-black leading-none text-white">
+            {unread > 9 ? '9+' : unread}
+          </span>
+        </>
+      )}
+    </button>
+  )
+}
+
 
 type NavView =
   | 'home'
@@ -28,6 +103,7 @@ type NavView =
   | 'float'
   | 'floatpay'
   | 'referral'
+  | 'messages'
 
 type HeaderProps = {
   view: NavView
@@ -100,6 +176,7 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
         </button>
 
         <div className="ml-auto flex items-center gap-1.5 md:ml-0">
+          <MessageBell onClick={() => onNavigate('messages')} />
           <button
             type="button"
             onClick={toggleSound}
@@ -248,6 +325,18 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
                       onClick={() => { setAccountOpen(false); window.location.hash = 'admin/parked' }}
                     >
                       Parked payments
+                    </MenuItem>
+                    <MenuItem
+                      icon={<IconBell size={15} />}
+                      onClick={() => { setAccountOpen(false); window.location.hash = 'admin/sms' }}
+                    >
+                      SMS deposits
+                    </MenuItem>
+                    <MenuItem
+                      icon={<IconChat size={15} />}
+                      onClick={() => { setAccountOpen(false); window.location.hash = 'admin/messages' }}
+                    >
+                      Message players
                     </MenuItem>
                     <MenuItem
                       icon={<IconHistory size={15} />}

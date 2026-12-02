@@ -38,6 +38,9 @@ export const IconVolume = (p: P) => (
 export const IconMuted = (p: P) => (
   <svg {...base(p)}><path d="M4 10v4h3l4 3.5v-11L7 10H4Z" /><path d="m15.5 10 4 4M19.5 10l-4 4" /></svg>
 )
+export const IconBell = (p: P) => (
+  <svg {...base(p)}><path d="M6 9a6 6 0 1 1 12 0c0 5 2 6 2 6H4s2-1 2-6Z" /><path d="M10 18a2 2 0 0 0 4 0" /></svg>
+)
 export const IconBolt = (p: P) => (
   <svg {...base(p)}><path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5Z" /></svg>
 )

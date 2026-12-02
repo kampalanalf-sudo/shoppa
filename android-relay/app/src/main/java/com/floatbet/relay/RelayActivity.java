@@ -1,0 +1,176 @@
+package com.floatbet.relay;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.ViewGroup;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+/**
+ * The only screen.
+ *
+ * Its job is to answer three questions a person standing in the shop will actually
+ * have, in this order:
+ *
+ *   1. Is it working?          (the big status line, and whether SMS access is granted)
+ *   2. What did it last do?    (the server's own verdict, verbatim)
+ *   3. Is it set up?           (endpoint, relay id, secret)
+ *
+ * There is no dashboard, no history table and no settings submenu. Every screen in
+ * this app is a screen someone has to be trained on, and the phone exists to run
+ * unattended in a drawer by the till.
+ *
+ * Built in code rather than XML so the whole UI is reviewable in one file — a
+ * layout that no one opens is a layout that drifts.
+ */
+public class RelayActivity extends Activity {
+
+    private EditText endpointField;
+    private EditText relayIdField;
+    private EditText secretField;
+    private TextView statusView;
+    private TextView detailView;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        root.setPadding(pad, pad, pad, pad);
+        scroll.addView(root);
+
+        TextView title = new TextView(this);
+        title.setText("FloatBet SMS relay");
+        title.setTextSize(20);
+        root.addView(title);
+
+        TextView blurb = new TextView(this);
+        blurb.setText("Posts merchant confirmation texts to FloatBet. It reads SMS on "
+                + "this phone and sends copies to the server. It never sends a text.");
+        blurb.setTextSize(13);
+        blurb.setPadding(0, pad / 2, 0, pad);
+        root.addView(blurb);
+
+        SharedPreferences p = RelayStore.prefs(this);
+
+        endpointField = field(root, "Relay endpoint",
+                "https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/sms-relay",
+                p.getString(RelayStore.KEY_ENDPOINT, ""), InputType.TYPE_TEXT_VARIATION_URI);
+
+        relayIdField = field(root, "Phone name",
+                "merchant-phone",
+                p.getString(RelayStore.KEY_RELAY_ID, ""), InputType.TYPE_CLASS_TEXT);
+
+        secretField = field(root, "Relay secret",
+                "the SMS_RELAY_SECRET value",
+                p.getString(RelayStore.KEY_SECRET, ""), InputType.TYPE_CLASS_TEXT);
+
+        Button save = new Button(this);
+        save.setText("Save");
+        save.setOnClickListener(v -> save());
+        root.addView(save);
+
+        Button grant = new Button(this);
+        grant.setText("Allow reading SMS");
+        grant.setOnClickListener(v -> requestSms());
+        root.addView(grant);
+
+        statusView = new TextView(this);
+        statusView.setTextSize(16);
+        statusView.setPadding(0, pad, 0, 0);
+        root.addView(statusView);
+
+        detailView = new TextView(this);
+        detailView.setTextSize(12);
+        detailView.setPadding(0, pad / 4, 0, 0);
+        root.addView(detailView);
+
+        setContentView(scroll);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshStatus();
+        if (Build.VERSION.SDK_INT >= 23
+                && checkSelfPermission(Manifest.permission.RECEIVE_SMS) != PackageManager.PERMISSION_GRANTED) {
+            requestSms();
+        }
+    }
+
+    private EditText field(LinearLayout root, String label, String hint, String value, int inputType) {
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextSize(12);
+        l.setPadding(0, (int) (12 * getResources().getDisplayMetrics().density), 0, 0);
+        root.addView(l);
+
+        EditText e = new EditText(this);
+        e.setHint(hint);
+        e.setText(value);
+        e.setInputType(inputType);
+        e.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(e);
+        return e;
+    }
+
+    private void save() {
+        RelayStore.prefs(this).edit()
+                .putString(RelayStore.KEY_ENDPOINT, endpointField.getText().toString().trim())
+                .putString(RelayStore.KEY_RELAY_ID, relayIdField.getText().toString().trim())
+                .putString(RelayStore.KEY_SECRET, secretField.getText().toString().trim())
+                .apply();
+        refreshStatus();
+    }
+
+    private void requestSms() {
+        if (Build.VERSION.SDK_INT >= 23) {
+            requestPermissions(new String[]{
+                    Manifest.permission.RECEIVE_SMS,
+                    Manifest.permission.READ_SMS
+            }, 1001);
+        }
+    }
+
+    private void refreshStatus() {
+        SharedPreferences p = RelayStore.prefs(this);
+
+        boolean smsOk = Build.VERSION.SDK_INT < 23
+                || checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED;
+
+        boolean configured = !p.getString(RelayStore.KEY_ENDPOINT, "").trim().isEmpty()
+                && !p.getString(RelayStore.KEY_SECRET, "").trim().isEmpty();
+
+        StringBuilder s = new StringBuilder();
+        s.append(smsOk ? "SMS access: granted" : "SMS access: NOT granted — nothing is being read");
+        s.append("\n");
+        s.append(configured ? "Setup: complete" : "Setup: incomplete — save the endpoint and secret");
+
+        int ok = p.getInt(RelayStore.KEY_COUNT_OK, 0);
+        int fail = p.getInt(RelayStore.KEY_COUNT_FAIL, 0);
+        s.append("\nSent ").append(ok).append(", failed ").append(fail);
+
+        statusView.setText(s.toString());
+
+        String lastTitle = p.getString(RelayStore.KEY_LAST_TITLE, null);
+        if (lastTitle == null) {
+            detailView.setText("No messages yet. It will list what happened here.");
+        } else {
+            detailView.setText("Last at " + p.getString(RelayStore.KEY_LAST_AT, "") + "\n"
+                    + lastTitle + "\n"
+                    + p.getString(RelayStore.KEY_LAST_DETAIL, ""));
+        }
+    }
+}

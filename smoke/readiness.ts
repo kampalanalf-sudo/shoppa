@@ -223,6 +223,7 @@ check('the SPA still has its fallback rewrite, so a deep link is not a 404',
 // function the money printer, and the only thing standing between a player and
 // it is the grant: service_role, never authenticated.
 const sql37 = read('supabase/migrations/0037_merchant_deposits.sql')
+const sql38 = read('supabase/migrations/0038_sms_deposits_and_messages.sql')
   .split('\n').map((l: string) => l.replace(/--.*$/, '')).join('\n')
 check('the crediting function is revoked from every browser role',
   /revoke all on function public\.mark_merchant_deposit_paid[\s\S]{0,200}from public, anon, authenticated/.test(sql37))
@@ -245,6 +246,82 @@ check('the deposit screen says the credit is not automatic',
   /not automatically|credited when we match/i.test(panel))
 check('the player has no path to the crediting function in the client',
   !/mark_merchant_deposit_paid|reverse_merchant_deposit/.test(read('src/lib/deposits.ts').split('\n').filter((l) => !l.trim().startsWith('//')).join('\n')))
+/*
+ * The real MTN message has no payer NUMBER in it. It carries the payer's name,
+ * the till code, and a transaction id. This suite exists partly so the app cannot
+ * drift back to promising something the network does not send.
+ */
+const paymentUi = read('src/pages/Deposit.tsx')
+check('the deposit screen does not claim the payment is matched on the phone number',
+  !/we match your payment to it|pay from this exact number/i.test(paymentUi))
+check('the deposit screen asks for the name to match the mobile-money name',
+  /name on this account must match|mobile-money name/i.test(paymentUi))
+
+const smsMjs = read('supabase/functions/_shared/mtn-sms.ts')
+check('the parser reads the payer name a till message actually carries',
+  /extractPayerName/.test(smsMjs) && /payerName/.test(smsMjs))
+check('the parser is tested against the real pasted message',
+  /ALFRED IDUSSO/.test(read('supabase/test/sms_deposits.test.mjs')))
+/*
+ * A wrong column name in a select() is invisible until it runs, and here it
+ * would silently disable the off-switch. The relay and the admin screen must
+ * name the columns the migration actually creates.
+ */
+const relaySrc = read('supabase/functions/sms-relay/index.ts')
+check('the relay reads the merchant code from the column that exists',
+  /merchant_pay_code/.test(relaySrc) && !/select\('merchant_code/.test(relaySrc))
+check('the relay refuses when it cannot read the settings, rather than guessing',
+  /settingsError/.test(relaySrc) && /could not read settings/.test(relaySrc))
+check('the migration creates merchant_pay_code, which is what the relay names',
+  /merchant_pay_code/.test(sql37))
+
+/*
+ * The relay is a SECOND app, and the separation is a safety property rather than a
+ * packaging preference. The phone holding the merchant SIM must not be the phone
+ * holding a player's balance, and an SMS listener must never be part of the APK a
+ * player installs.
+ *
+ * These checks hold that line mechanically: two Gradle projects, two applicationIds,
+ * one link to each, and the player app carries no background SMS listener while the
+ * relay can never send a text.
+ */
+const playerManifest = read('android/app/src/main/AndroidManifest.xml')
+const relayManifest  = read('android-relay/app/src/main/AndroidManifest.xml')
+const relayBuild     = read('android-relay/app/build.gradle')
+const playerBuild    = read('android/app/build.gradle')
+
+check('the relay is a separate Gradle project, not part of the player app',
+  read('android-relay/settings.gradle').includes("rootProject.name = 'FloatBet SMS Relay'"))
+check('the two apps have different applicationIds',
+  /com\.floatbet\.relay/.test(relayBuild) && !/com\.floatbet\.relay/.test(playerBuild))
+check('the player app registers no SMS broadcast receiver',
+  !/SMS_RECEIVED/.test(playerManifest))
+check('the relay registers the receiver with the signature permission that stops forgeries',
+  /SMS_RECEIVED/.test(relayManifest) && /android:permission="android\.permission\.BROADCAST_SMS"/.test(relayManifest))
+/*
+ * Look for the DECLARATION, not the word. Both files discuss SEND_SMS at length in
+ * comments explaining why it is absent, and a naive substring test fails on the
+ * explanation — which is how a check gets deleted rather than fixed.
+ */
+const stripXmlComments = (x: string) => x.replace(/<!--[\s\S]*?-->/g, '')
+const stripJavaComments = (x: string) =>
+  x.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+
+check('the relay declares no SEND_SMS, so it cannot spend the float',
+  !/<uses-permission[^>]*SEND_SMS/.test(stripXmlComments(relayManifest)) &&
+  !/SEND_SMS/.test(stripJavaComments(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java'))))
+
+const relayWorkflow = read('.github/workflows/android-relay.yml')
+  .split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')
+check('the relay APK publishes to its own link, not the player download',
+  /relay-latest/.test(relayWorkflow) && !/android-latest/.test(relayWorkflow))
+check('the relay signs with the same canonical string the edge function checks',
+  read('supabase/functions/sms-relay/index.ts').includes('`${rel_id}.${stamp}.${raw}`') &&
+  read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java').includes('relayId + "." + stamp + "." + payload'))
+
+check('a name alone is never enough to credit',
+  /matched by name only — a name is not proof/.test(sql38))
+
 check('the console reaches it through admin-ops, where the admin is checked',
   /op === 'deposits'/.test(read('supabase/functions/admin-ops/index.ts')) &&
   /credit_deposit/.test(read('supabase/functions/admin-ops/index.ts')))

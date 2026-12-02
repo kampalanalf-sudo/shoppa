@@ -1,0 +1,176 @@
+name: Build SMS relay APK
+
+# Builds the merchant-phone relay and publishes it to a stable link:
+#
+#   https://github.com/kampalanalf-sudo/shoppa/releases/tag/relay-latest
+#
+# SEPARATE FROM THE PLAYER APP, ON PURPOSE
+#
+# `android.yml` builds what a player installs and publishes it to
+# `android-latest`. This builds an internal tool and publishes it to
+# `relay-latest`. Two workflows, two APKs, two download links.
+#
+# The separation is the point. The player app in `android/` declares READ_SMS and
+# RECEIVE_SMS for noticing a deposit, but has no background listener that acts on a
+# message. THIS app is nothing but that listener. If they shared a build, a single
+# mis-merge would ship a background credit path to every player — and the whole
+# design assumes the thing holding the merchant SIM is a different device from the
+# thing holding a player's balance.
+#
+# NOT built on every commit. A relay APK is installed once on one phone; rebuilding
+# it on every push to src/ would be noise, and worse, the release asset would churn
+# underneath whoever is holding the install link. Manual dispatch, or a change to
+# the relay itself.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android-relay/**'
+      - '.github/workflows/android-relay.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-relay-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # versionCode is derived from the commit count; a shallow clone makes it
+          # always 1, and Android then refuses to install over an older build.
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      # Same approach as android.yml: use the SDK the runner already ships rather
+      # than android-actions/setup-android, which failed on this repo before.
+      - name: Android SDK
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ ! -d "$SDK" ]; then
+            echo "No preinstalled Android SDK at $SDK" >&2
+            exit 1
+          fi
+          echo "ANDROID_HOME=$SDK"      >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK"  >> "$GITHUB_ENV"
+          echo "$SDK/build-tools"       >> "$GITHUB_PATH"
+
+          SDKM="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses > /dev/null 2>&1 || true
+          "$SDKM" "platforms;android-36" > /dev/null 2>&1 || true
+          "$SDKM" "build-tools;36.0.0"   > /dev/null 2>&1 || true
+
+      - name: Resolve version
+        id: v
+        run: |
+          CODE=$(git rev-list --count HEAD)
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          echo "name=1.0.0.$CODE" >> "$GITHUB_OUTPUT"
+
+      - name: Build the APK
+        env:
+          FB_VERSION_CODE: ${{ steps.v.outputs.code }}
+          FB_VERSION_NAME: ${{ steps.v.outputs.name }}
+        run: |
+          cd android-relay
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      # A build that produces nothing must fail here, not at the download link.
+      # An unmatched glob expands to itself, so the count is checked explicitly.
+      - name: Verify the APK exists and is signed
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          APKSIGNER="$BUILD_TOOLS/apksigner"
+          FOUND=0
+          for f in android-relay/app/build/outputs/apk/debug/*.apk; do
+            [ -f "$f" ] || continue
+            echo "== $f ($(stat -c%s "$f") bytes)"
+            "$APKSIGNER" verify --print-certs "$f"
+            FOUND=$((FOUND + 1))
+          done
+          if [ "$FOUND" -eq 0 ]; then
+            echo "No APK produced." >&2
+            find android-relay/app/build/outputs -type f >&2 2>/dev/null || true
+            exit 1
+          fi
+
+      # The permission set is the safety property of this whole app. Assert it on the
+      # built artifact rather than trusting the manifest file to stay what it is:
+      # a future edit that adds SEND_SMS would otherwise ship quietly.
+      - name: Assert the relay cannot send SMS
+        run: |
+          set -euo pipefail
+          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          AAPT2="$BUILD_TOOLS/aapt2"
+          APK=$(ls android-relay/app/build/outputs/apk/debug/*.apk | head -1)
+          PERMS=$("$AAPT2" dump permissions "$APK")
+          echo "$PERMS"
+
+          if echo "$PERMS" | grep -q "android.permission.SEND_SMS"; then
+            echo "::error::The relay declares SEND_SMS. It must never be able to send a text." >&2
+            exit 1
+          fi
+          for NEEDED in RECEIVE_SMS READ_SMS INTERNET; do
+            if ! echo "$PERMS" | grep -q "android.permission.$NEEDED"; then
+              echo "::error::The relay is missing $NEEDED and cannot work." >&2
+              exit 1
+            fi
+          done
+          echo "Permission set is correct: reads SMS, never sends."
+
+      - name: Publish the install link
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+          VNAME: ${{ steps.v.outputs.name }}
+        run: |
+          set -euo pipefail
+          SRC=$(ls android-relay/app/build/outputs/apk/debug/*.apk | head -1)
+          OUT="FloatBet-Relay-latest.apk"
+          cp "$SRC" "$OUT"
+          echo "Publishing $OUT ($(stat -c%s "$OUT") bytes)"
+
+          cat > notes.md <<NOTES
+          The SMS relay for the phone that holds the merchant SIM.
+
+          **This is not the player app.** Do not install it on a player's phone.
+          Install it on the dedicated merchant handset only.
+
+          Setup, once:
+          1. Install the APK, open it, allow SMS access.
+          2. Endpoint is prefilled. Paste the relay secret (SMS_RELAY_SECRET).
+          3. Press Save. The status line should read "Setup: complete".
+
+          The app never sends a text. It reads SMS and POSTs a signed copy.
+          Build ${SHA}. It does not auto-update; this link always carries the newest.
+          NOTES
+
+          gh release delete relay-latest --yes --cleanup-tag 2>/dev/null || true
+          gh release create relay-latest "$OUT" \
+            --title "FloatBet SMS Relay — ${VNAME}" \
+            --notes-file notes.md
+          rm -f notes.md
+
+          echo "### Relay download" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/${GITHUB_REPOSITORY}/releases/tag/relay-latest" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FloatBet-Relay-apk
+          path: android-relay/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 90
