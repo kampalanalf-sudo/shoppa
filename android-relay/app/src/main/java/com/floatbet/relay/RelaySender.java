@@ -1,0 +1,179 @@
+package com.floatbet.relay;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.util.Log;
+
+import org.json.JSONObject;
+
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.concurrent.TimeUnit;
+
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+
+/**
+ * One signed POST, and the record of whether it worked.
+ *
+ * THE SIGNATURE IS THE WHOLE AUTHENTICATION
+ *
+ * This app has no login, no token and no user account. The only thing that says
+ * "this request is from the shop's phone" is an HMAC that only this device and the
+ * server can compute. That makes two things critical:
+ *
+ *   1. The secret must never leave the device except inside a signature. It is in
+ *      SharedPreferences, and the manifest sets allowBackup=false so it does not
+ *      ride along in a cloud backup.
+ *   2. The signed string must be byte-for-byte what the server expects:
+ *      relayId + "." + timestamp + "." + rawBody, HMAC-SHA256, lowercase hex.
+ *
+ * GETTING IT WRONG LOOKS LIKE A NETWORK PROBLEM
+ *
+ * A one-character difference in the signed string produces a 401 that is
+ * indistinguishable from a wrong secret, and someone will spend an afternoon on the
+ * phone. So the canonical string is built in exactly one place below, and the
+ * server's version is quoted next to it.
+ */
+final class RelaySender {
+
+    private static final String TAG = "FloatBetRelay";
+
+    /** How long we wait on the network before giving up and saying so. */
+    private static final int TIMEOUT_MS = 20_000;
+
+    private RelaySender() {}
+
+    static void send(Context ctx, String text, String from, long smsTimestamp) {
+        SharedPreferences prefs = RelayStore.prefs(ctx);
+
+        String endpoint = prefs.getString(RelayStore.KEY_ENDPOINT, "").trim();
+        String secret = prefs.getString(RelayStore.KEY_SECRET, "");
+        String relayId = prefs.getString(RelayStore.KEY_RELAY_ID, "").trim();
+
+        if (endpoint.isEmpty() || secret.isEmpty()) {
+            RelayStore.record(ctx, "Not configured", "Set the endpoint and secret first.", false);
+            return;
+        }
+        if (relayId.isEmpty()) relayId = "merchant-phone";
+
+        String payload;
+        try {
+            JSONObject o = new JSONObject();
+            o.put("message", text);
+            o.put("sender", from == null ? "" : from);
+            // The SMS's own timestamp, so a message that sat in a queue while the
+            // phone was offline is still recorded as having arrived when it did
+            // rather than when it was finally sent.
+            o.put("received_at", new java.util.Date(smsTimestamp).toInstant().toString());
+            payload = o.toString();
+        } catch (Exception e) {
+            RelayStore.record(ctx, "Could not build the request", String.valueOf(e.getMessage()), false);
+            return;
+        }
+
+        long stamp = System.currentTimeMillis();
+        String signature = sign(secret, relayId + "." + stamp + "." + payload);
+        if (signature == null) {
+            RelayStore.record(ctx, "Could not sign", "HMAC failed on this device.", false);
+            return;
+        }
+
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(endpoint);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(TIMEOUT_MS);
+            conn.setReadTimeout(TIMEOUT_MS);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            conn.setRequestProperty("x-relay-id", relayId);
+            conn.setRequestProperty("x-relay-timestamp", String.valueOf(stamp));
+            conn.setRequestProperty("x-relay-signature", signature);
+
+            try (OutputStream out = conn.getOutputStream()) {
+                out.write(payload.getBytes(StandardCharsets.UTF_8));
+            }
+
+            int code = conn.getResponseCode();
+            String response = readBody(conn, code);
+
+            if (code >= 200 && code < 300) {
+                // The server's verdict is shown verbatim. "credited", "pending" and
+                // "unparsed" mean different things to the person standing in the
+                // shop, and paraphrasing them here would hide which one happened.
+                RelayStore.record(ctx, "Sent", response, true);
+            } else {
+                /*
+                 * A 5xx is worth retrying; a 4xx is not. A 401 means the secret is
+                 * wrong and retrying just locks in the confusion; the operator needs
+                 * to see it and fix the configuration. Both are recorded either way —
+                 * a silent failure here is a player whose deposit never appears.
+                 */
+                RelayStore.record(ctx, "Rejected (" + code + ")", response, false);
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "send failed", e);
+            RelayStore.record(ctx, "Not sent", String.valueOf(e.getMessage()), false);
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    /**
+     * HMAC-SHA256, lowercase hex.
+     *
+     * The canonical string is `relayId + "." + timestamp + "." + rawBody` — exactly
+     * what supabase/functions/sms-relay/index.ts computes:
+     *   hmac(secret, `${rel_id}.${stamp}.${raw}`)
+     * If one side ever changes, both have to.
+     */
+    private static String sign(String secret, String message) {
+        try {
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
+            byte[] raw = mac.doFinal(message.getBytes(StandardCharsets.UTF_8));
+
+            StringBuilder hex = new StringBuilder(raw.length * 2);
+            for (byte b : raw) hex.append(String.format("%02x", b));
+            return hex.toString();
+        } catch (Exception e) {
+            Log.e(TAG, "signing failed", e);
+            return null;
+        }
+    }
+
+    private static String readBody(HttpURLConnection conn, int code) {
+        try {
+            java.io.InputStream in = (code >= 200 && code < 300)
+                    ? conn.getInputStream()
+                    : conn.getErrorStream();
+            if (in == null) return "";
+            java.io.ByteArrayOutputStream buf = new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[4096];
+            int n;
+            while ((n = in.read(chunk)) > 0) buf.write(chunk, 0, n);
+            in.close();
+            String s = buf.toString("UTF-8");
+            return s.length() > 500 ? s.substring(0, 500) : s;
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    /** Unused today; kept so a future retry can back off without a new import. */
+    static void pause(long ms) {
+        try { TimeUnit.MILLISECONDS.sleep(ms); } catch (InterruptedException ignored) { }
+    }
+
+    /** Constant-time compare, if a future version ever needs to check a value locally. */
+    static boolean safeEquals(String a, String b) {
+        return MessageDigest.isEqual(
+                a == null ? new byte[0] : a.getBytes(StandardCharsets.UTF_8),
+                b == null ? new byte[0] : b.getBytes(StandardCharsets.UTF_8));
+    }
+}

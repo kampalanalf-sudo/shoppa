@@ -275,6 +275,50 @@ check('the relay refuses when it cannot read the settings, rather than guessing'
 check('the migration creates merchant_pay_code, which is what the relay names',
   /merchant_pay_code/.test(sql37))
 
+/*
+ * The relay is a SECOND app, and the separation is a safety property rather than a
+ * packaging preference. The phone holding the merchant SIM must not be the phone
+ * holding a player's balance, and an SMS listener must never be part of the APK a
+ * player installs.
+ *
+ * These checks hold that line mechanically: two Gradle projects, two applicationIds,
+ * one link to each, and the player app carries no background SMS listener while the
+ * relay can never send a text.
+ */
+const playerManifest = read('android/app/src/main/AndroidManifest.xml')
+const relayManifest  = read('android-relay/app/src/main/AndroidManifest.xml')
+const relayBuild     = read('android-relay/app/build.gradle')
+const playerBuild    = read('android/app/build.gradle')
+
+check('the relay is a separate Gradle project, not part of the player app',
+  read('android-relay/settings.gradle').includes("rootProject.name = 'FloatBet SMS Relay'"))
+check('the two apps have different applicationIds',
+  /com\.floatbet\.relay/.test(relayBuild) && !/com\.floatbet\.relay/.test(playerBuild))
+check('the player app registers no SMS broadcast receiver',
+  !/SMS_RECEIVED/.test(playerManifest))
+check('the relay registers the receiver with the signature permission that stops forgeries',
+  /SMS_RECEIVED/.test(relayManifest) && /android:permission="android\.permission\.BROADCAST_SMS"/.test(relayManifest))
+/*
+ * Look for the DECLARATION, not the word. Both files discuss SEND_SMS at length in
+ * comments explaining why it is absent, and a naive substring test fails on the
+ * explanation — which is how a check gets deleted rather than fixed.
+ */
+const stripXmlComments = (x: string) => x.replace(/<!--[\s\S]*?-->/g, '')
+const stripJavaComments = (x: string) =>
+  x.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
+
+check('the relay declares no SEND_SMS, so it cannot spend the float',
+  !/<uses-permission[^>]*SEND_SMS/.test(stripXmlComments(relayManifest)) &&
+  !/SEND_SMS/.test(stripJavaComments(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java'))))
+
+const relayWorkflow = read('.github/workflows/android-relay.yml')
+  .split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')
+check('the relay APK publishes to its own link, not the player download',
+  /relay-latest/.test(relayWorkflow) && !/android-latest/.test(relayWorkflow))
+check('the relay signs with the same canonical string the edge function checks',
+  read('supabase/functions/sms-relay/index.ts').includes('`${rel_id}.${stamp}.${raw}`') &&
+  read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java').includes('relayId + "." + stamp + "." + payload'))
+
 check('a name alone is never enough to credit',
   /matched by name only — a name is not proof/.test(sql38))
 

@@ -442,10 +442,19 @@ supabase secrets set --project-ref dtroufrfavmjldtlprpn \
    places; until both match, every message is refused and nothing is lost,
    because refusals are not recorded as payments. The messages stay on the phone.
 
-**Getting the phone's half is blocked on the app existing.** The relay APK is a
-separate Android app for the dedicated phone and has not been written yet. Until
-it is, the edge function is deployed and dormant: it accepts nothing because
-nothing signs for it.
+**Getting the phone's half.** The relay is a separate Android app, built by
+`android-relay.yml` and published to:
+
+```
+https://github.com/kampalanalf-sudo/shoppa/releases/tag/relay-latest
+```
+
+It is a different Gradle project from the player app, with a different
+`applicationId`, and it is the only one of the two that listens for SMS. Setup steps
+are in `docs/SMS-RELAY.md`.
+
+Until a phone is running it, the edge function is deployed and dormant: it accepts
+nothing because nothing signs for it.
 
 ### 3d. No store product, no per-product email matching
 
