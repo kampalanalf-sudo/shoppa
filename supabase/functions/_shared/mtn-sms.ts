@@ -39,6 +39,15 @@ export type ParsedSms = {
   amountUgx: number | null
   /** The payer's number, normalised to 256XXXXXXXXX, or null. */
   payerPhone: string | null
+  /**
+   * The payer's NAME as MTN writes it, e.g. "ALFRED IDUSSO".
+   *
+   * This is the only identity a merchant-till confirmation carries. It is NOT a
+   * key — names repeat and anyone can set their display name to anything — but it
+   * is what a person uses to resolve a queued payment, and matching it is what
+   * lets an unmatched-by-number payment skip the queue at all.
+   */
+  payerName: string | null
   /** MTN's transaction id if the message carries one. */
   reference: string | null
   /** Why an amount or number is missing, in words for the admin queue. */
@@ -209,6 +218,25 @@ export function extractAmounts(text: string, merchantCode?: string): { values: n
 }
 
 /**
+ * The payer's name, from "You have received UGX 44 from ALFRED IDUSSO at ...".
+ *
+ * Character class is letters, spaces, apostrophes, hyphens and dots, which covers
+ * the names MTN prints. Digits are excluded on purpose so a date or a number can
+ * never be swallowed into a name.
+ */
+export function extractPayerName(text: string): string | null {
+  const m = text.match(
+    /\bfrom\s+([A-Za-z][A-Za-z' .-]{2,60}?)\s+(?=at\b|on\b|\.|,|\d{4}-\d{2}-\d{2}|$)/i,
+  )
+  if (!m) return null
+  const name = m[1].replace(/\s+/g, ' ').trim()
+  // "from 0772..." is a number, not a name; the leading-letter test above already
+  // excludes it, but a one-token match like "from X at" is not a name either.
+  if (name.length < 3 || !/[A-Za-z]{2}/.test(name)) return null
+  return name.toUpperCase()
+}
+
+/**
  * MTN transaction ids.
  *
  * They vary by product and by year, so this only claims an id when the message
@@ -252,7 +280,7 @@ export function parseMtnSms(text: string, merchantCode?: string): ParsedSms {
   const evidence: string[] = []
 
   if (!body) {
-    return { amountUgx: null, payerPhone: null, reference: null, problem: 'the message was empty', evidence }
+    return { amountUgx: null, payerPhone: null, payerName: null, reference: null, problem: 'the message was empty', evidence }
   }
 
   // Money must have arrived. A withdrawal, a reversal, or a balance notice is not
@@ -264,6 +292,7 @@ export function parseMtnSms(text: string, merchantCode?: string): ParsedSms {
     !/\b(withdrawn?|reversal|reversed|deducted|debited|failed|declined|not successful|unsuccessful)\b/i.test(body)
 
   const { values, refused, ignored } = extractAmounts(body, merchantCode)
+  const payerName = extractPayerName(body)
   const phones = extractPhones(body, merchantCode)
   const reference = extractReference(body)
 
@@ -278,6 +307,7 @@ export function parseMtnSms(text: string, merchantCode?: string): ParsedSms {
     return {
       amountUgx: null,
       payerPhone: null,
+      payerName,
       reference,
       problem: 'not a money-received message (withdrawal, reversal or failure)',
       evidence,
@@ -285,13 +315,14 @@ export function parseMtnSms(text: string, merchantCode?: string): ParsedSms {
   }
 
   if (values.length === 0) {
-    return { amountUgx: null, payerPhone: phones[0] ?? null, reference, problem: 'no amount could be read', evidence }
+    return { amountUgx: null, payerPhone: phones[0] ?? null, payerName, reference, problem: 'no amount could be read', evidence }
   }
 
   if (values.length > 1) {
     return {
       amountUgx: null,
       payerPhone: phones[0] ?? null,
+      payerName,
       reference,
       problem: `more than one amount in the message (${values.join(', ')}) — an admin should read it`,
       evidence,
@@ -302,11 +333,19 @@ export function parseMtnSms(text: string, merchantCode?: string): ParsedSms {
   evidence.push(`amount ${amountUgx}`)
 
   if (phones.length === 0) {
+    // No number. For a merchant till that is NORMAL — MTN sends the payer's name
+    // instead. A name is a weaker identity, so this is not reported as a problem
+    // in itself: the caller decides, and the database refuses to auto-credit it.
+    if (payerName) {
+      evidence.push(`payer name ${payerName}`)
+      return { amountUgx, payerPhone: null, payerName, reference, problem: null, evidence }
+    }
     return {
       amountUgx,
       payerPhone: null,
+      payerName: null,
       reference,
-      problem: 'no payer number in the message',
+      problem: 'no payer number or name in the message',
       evidence,
     }
   }
@@ -317,6 +356,7 @@ export function parseMtnSms(text: string, merchantCode?: string): ParsedSms {
     return {
       amountUgx,
       payerPhone: null,
+      payerName,
       reference,
       problem: `more than one number in the message (${phones.join(', ')}) — an admin should read it`,
       evidence,
@@ -325,5 +365,5 @@ export function parseMtnSms(text: string, merchantCode?: string): ParsedSms {
 
   evidence.push(`payer ${phones[0]}`)
 
-  return { amountUgx, payerPhone: phones[0], reference, problem: null, evidence }
+  return { amountUgx, payerPhone: phones[0], payerName, reference, problem: null, evidence }
 }

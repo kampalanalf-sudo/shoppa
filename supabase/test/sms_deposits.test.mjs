@@ -16,7 +16,7 @@
 // is tested for the failures of its own layer.
 
 import { makeDb, migrate, as } from "./harness.mjs";
-import { parseMtnSms, normalisePhone, phoneKey, extractAmounts } from "../functions/_shared/mtn-sms.ts";
+import { parseMtnSms, normalisePhone, phoneKey, extractAmounts, extractPayerName } from "../functions/_shared/mtn-sms.ts";
 
 let pass = 0;
 const failures = [];
@@ -34,7 +34,63 @@ function check(name, cond, detail) {
 const MERCHANT = "19183723";
 
 // ============================================================ the parser ====
-console.log("\nthe parser reads a real MTN confirmation");
+console.log("\nthe parser reads the real message from the merchant phone");
+
+/*
+ * THIS IS A REAL MESSAGE, pasted verbatim from the phone holding the merchant
+ * SIM, on the day the relay was built. It is the fixture that matters most,
+ * because it disproved the design: there is no payer NUMBER in it at all. MTN
+ * sends the payer's NAME, the till code, and a transaction id.
+ *
+ * Every earlier example in this file was written from published wording and none
+ * of them had that shape. Keeping this one means the format cannot quietly drift
+ * back to something that only works on invented messages.
+ */
+const REAL = 'You have received UGX 44 from ALFRED IDUSSO at 2026-12-02 23:31:33.  ' +
+  'Fee: 0. Message: Till:19183723. New balance is: UGX 44. Transaction ID: 45565732642. ' +
+  'Download MoMo App http://bit.ly/3KGlEJJ to get 500MBs.'
+
+{
+  const r = parseMtnSms(REAL, MERCHANT)
+  check("real message: amount is 44, not the balance and not the fee",
+    r.amountUgx === 44, String(r.amountUgx))
+  check("real message: the transaction id is read from 'Transaction ID'",
+    r.reference === "45565732642", String(r.reference))
+  check("real message: the payer's NAME is read",
+    r.payerName === "ALFRED IDUSSO", String(r.payerName))
+  check("real message: there is no phone number to find, and it does not invent one",
+    r.payerPhone === null, String(r.payerPhone))
+  check("real message: a name is a usable identity here, so it is not a problem",
+    r.problem === null, String(r.problem))
+  check("real message: it is not reported as a withdrawal or a failure",
+    !/withdrawal|reversal|failure/.test(r.problem ?? ""), String(r.problem))
+}
+
+{
+  // Same message, but the payer had money already. The balance and the amount
+  // differ — the case where a proximity rule would pick the wrong one.
+  const withBalance = REAL.replace('New balance is: UGX 44', 'New balance is: UGX 12044')
+    .replace('UGX 44', 'UGX 12000')
+  const r = parseMtnSms(withBalance, MERCHANT)
+  check("a balance that differs from the amount is not mistaken for it",
+    r.amountUgx === 12000, String(r.amountUgx))
+}
+
+{
+  // Two people with the same name is not a hypothesis, and the message cannot
+  // tell them apart. The parser still extracts; the database refuses to credit.
+  check("a name with three parts is kept whole",
+    extractPayerName("You have received UGX 500 from MARY GRACE NAKATO at 2026-12-02 10:00:00.") === "MARY GRACE NAKATO",
+    String(extractPayerName("You have received UGX 500 from MARY GRACE NAKATO at 2026-12-02 10:00:00.")))
+  check("a name with an apostrophe is kept",
+    extractPayerName("You have received UGX 500 from O'BRIEN K at 2026-12-02 10:00:00.") === "O'BRIEN K",
+    String(extractPayerName("You have received UGX 500 from O'BRIEN K at 2026-12-02 10:00:00.")))
+  check("a number after 'from' is not read as a name",
+    extractPayerName("You have received UGX 500 from 0772445118 at 2026-12-02 10:00:00.") === null,
+    String(extractPayerName("You have received UGX 500 from 0772445118 at 2026-12-02 10:00:00.")))
+}
+
+console.log("\nthe parser reads earlier MTN wording too");
 
 // The shapes MTN Uganda actually sends. Written from the published wording; a
 // real paste from the operator refines these, and the dry-run screen exists so
@@ -190,9 +246,9 @@ const as_ = async (p, sql, params = []) => {
 const balanceOf = async (p) =>
   Number((await db.query(`select balance_px from wallets where user_id=$1`, [p.id])).rows[0].balance_px);
 
-const recordSms = async (ref, phone, ugx, raw = "test message") =>
-  (await db.query(`select public.record_sms_payment($1,$2,$3,$4,$5) as out`,
-    [ref, phone, ugx, raw, "relay-1"])).rows[0].out;
+const recordSms = async (ref, phone, ugx, raw = "test message", name = null) =>
+  (await db.query(`select public.record_sms_payment($1,$2,$3,$4,$5,$6) as out`,
+    [ref, phone, ugx, raw, "relay-1", name])).rows[0].out;
 
 const admin = await player({ admin: true });
 const jane = await player({ phone: "0772445118" });
@@ -301,7 +357,7 @@ const jane = await player({ phone: "0772445118" });
 // ------------------------------------------------------------- privilege ----
 {
   const reach = (await db.query(
-    `select has_function_privilege('authenticated','public.record_sms_payment(text,text,bigint,text,text)','execute') as ok`
+    `select has_function_privilege('authenticated','public.record_sms_payment(text,text,bigint,text,text,text)','execute') as ok`
   )).rows[0];
   check("the credit function is not executable by a browser", reach.ok === false, String(reach.ok));
 
@@ -419,6 +475,86 @@ console.log("\nmessages and broadcasts");
   check("a player is told to quote their own number", ref.phone === "0772445118", JSON.stringify(ref));
   check("in local form, which is what they can read out", ref.local === "0772445118", String(ref.local));
   check("and has_phone tells the screen whether to ask first", ref.has_phone === true, String(ref.has_phone));
+}
+
+// ================================================= a name is a lead, not proof ===
+console.log("\na name alone can never credit by itself");
+
+/*
+ * This is the rule the real message forced. MTN sends the payer's NAME for a till
+ * payment. If a name matched an account and credited it, then anyone could set
+ * their display name to another player's and have their own payments land in that
+ * player's wallet — or, more simply, two players called JOHN OKETCH would be a
+ * coin toss with real money.
+ *
+ * So: the name proposes, a person confirms. Asserted here rather than left to the
+ * comment above the code.
+ */
+{
+  const alfred = await player({ phone: "0700555001" })
+  await db.query(`update profiles set display_name='ALFRED IDUSSO' where id=$1`, [alfred.id])
+
+  const out = await recordSms("MTN-NAME-1", null, 44, "real message", "ALFRED IDUSSO")
+  check("a name that matches one account is queued, not credited",
+    out.status === "pending", JSON.stringify(out))
+  check("and the queue says a name is not proof",
+    /name only/.test(out.reason ?? ""), String(out.reason))
+  check("nothing was credited on the payer's own name",
+    (await balanceOf(alfred)) === 0, String(await balanceOf(alfred)))
+
+  // The proposal is attached, so confirming is one click rather than a search.
+  const row = (await db.query(
+    `select proposed_user_id, user_id, status from sms_payments where mtn_reference='MTN-NAME-1'`
+  )).rows[0]
+  check("the matched player is stored as a proposal", row.proposed_user_id === alfred.id, String(row.proposed_user_id))
+  check("and it is NOT recorded as an attribution", row.user_id === null, String(row.user_id))
+
+  // Release uses the proposal — a person has now looked at it.
+  const id = (await db.query(`select id from sms_payments where mtn_reference='MTN-NAME-1'`)).rows[0].id
+  await db.query(`select public.release_sms_payment($1,$2,$3,$4)`,
+    [id, admin.id, null, 'confirmed ALFRED IDUSSO from the shop'])
+  check("a person releasing the proposal credits it",
+    (await balanceOf(alfred)) === 440, String(await balanceOf(alfred)))
+
+  const led = (await db.query(
+    `select meta from ledger where user_id=$1 and ref=$2`, [alfred.id, "sms:MTN-NAME-1"])).rows[0]
+  check("the ledger records that a name was the evidence",
+    led?.meta?.matched_by_name === true && led?.meta?.payer_name === "ALFRED IDUSSO",
+    JSON.stringify(led?.meta))
+}
+
+{
+  const nobody = await recordSms("MTN-NAME-2", null, 5000, "raw", "SOMEONE UNKNOWN")
+  check("a name nobody has is queued as pending with no proposal",
+    nobody.status === "pending" && nobody.name_matches === 0, JSON.stringify(nobody))
+
+  const row = (await db.query(
+    `select proposed_user_id from sms_payments where mtn_reference='MTN-NAME-2'`)).rows[0]
+  check("and proposes nobody", row.proposed_user_id === null, String(row.proposed_user_id))
+}
+
+{
+  // Two players, one name — the case a name can never resolve.
+  const a = await player({ phone: "0700555011" })
+  const b = await player({ phone: "0700555012" })
+  await db.query(`update profiles set display_name='JOHN OKETCH' where id in ($1,$2)`, [a.id, b.id])
+
+  const out = await recordSms("MTN-NAME-3", null, 7000, "raw", "JOHN OKETCH")
+  check("two accounts with that name is reported as ambiguous by count",
+    out.status === "pending" && Number(out.name_matches) === 2, JSON.stringify(out))
+  check("neither JOHN OKETCH was credited",
+    (await balanceOf(a)) === 0 && (await balanceOf(b)) === 0,
+    `${await balanceOf(a)}/${await balanceOf(b)}`)
+}
+
+{
+  // A phone number still wins outright — the name must not downgrade a certainty.
+  const withPhone = await player({ phone: "0700555021" })
+  const out = await recordSms("MTN-NAME-4", "0700555021", 1000, "raw", "SOME OTHER NAME")
+  check("a phone match still credits even when the name disagrees",
+    out.status === "credited", JSON.stringify(out))
+  check("because the number is proof and the name is not",
+    (await balanceOf(withPhone)) === 10000, String(await balanceOf(withPhone)))
 }
 
 // =========================================================== the cashout gate ===

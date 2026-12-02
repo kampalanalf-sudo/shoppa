@@ -443,7 +443,7 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
                       the one on their own handset, and the two must look the same.
                     */}
                     <div className="flex items-center justify-between gap-2 pt-2">
-                      <span className="text-[10.5px] text-slate-500">Pay from this number</span>
+                      <span className="text-[10.5px] text-slate-500">Your account number</span>
                       <span className="num text-[13px] font-black tracking-wide text-neon-lime">
                         {payRef?.local || payRef?.phone || storedPhone || 'set your number'}
                       </span>
@@ -455,27 +455,31 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
                     <li><span className="num font-bold text-white">2.</span> Enter merchant code <span className="num font-bold text-white">{code}</span>.</li>
                     <li><span className="num font-bold text-white">3.</span> Enter <span className="num font-bold text-white">UGX {money(deposit.amount_ugx)}</span>.</li>
                     <li>
-                      <span className="font-bold text-white">4.</span> When asked for a reason, enter your own number:{' '}
-                      <span className="num font-bold tracking-wider text-neon-lime">
-                        {payRef?.local || payRef?.phone || storedPhone}
-                      </span>
+                      <span className="font-bold text-white">4.</span> Approve it. The name on your
+                      mobile-money account is what we match your payment on, so it must be your own.
                     </li>
                   </ol>
 
                   {/*
-                    The number is editable here on purpose, and only here. It is the
-                    ONE thing that ties the payment to this account: pay from a
-                    different handset and the credit lands on whoever owns that
-                    number, or on nobody. Saying so plainly is worth more than any
-                    amount of automation downstream.
+                    What actually ties a payment to this account.
+
+                    It is NOT the number, which is what this screen used to claim. A
+                    real MTN merchant confirmation carries the payer's NAME and no
+                    number at all — verified against a live message. So the honest
+                    instruction is: make your account name look like the name on the
+                    SIM you will pay from. That is what the person matching payments
+                    will see, and it is what makes the credit land without a wait.
                   */}
-                  <div className="flex items-start gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/[0.07] px-2.5 py-2">
-                    <IconShield size={12} className="mt-0.5 shrink-0 text-rose-400" />
-                    <p className="text-[10.5px] leading-relaxed text-rose-100/90">
-                      <b>Pay from this exact number.</b> We match your payment to it. If you pay from a
-                      different phone, the money still reaches us but the credit will not find your
-                      account — you will have to tell support and wait for a person.
-                      {payRef && !payRef.has_phone && ' Your account has no number saved yet — set it before you pay.'}
+                  <div className="flex items-start gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-2">
+                    <IconShield size={12} className="mt-0.5 shrink-0 text-amber-400" />
+                    <p className="text-[10.5px] leading-relaxed text-amber-100/90">
+                      <b>Your name on this account must match your mobile-money name.</b>{' '}
+                      MTN&apos;s confirmation tells us the name registered on the SIM that paid, not the
+                      number. If your account name is different, the payment still reaches us but a
+                      person has to match it — usually within the hour.
+                      {profile?.display_name
+                        ? ` We have you as “${profile.display_name}”.`
+                        : ' Set your name in your account settings before you pay.'}
                     </p>
                   </div>
 
@@ -483,8 +487,8 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
                     <button type="button" onClick={() => void copyText(deposit.code, 'ref')} className="btn-dark flex items-center justify-center gap-1.5 !py-2.5 !text-[12px]">
                       <IconCopy size={13} /> {copied === 'ref' ? 'Copied' : 'Copy reference'}
                     </button>
-                    <button type="button" onClick={() => void copyText(payRef?.local || payRef?.phone || storedPhone, 'phone')} className="btn-dark flex items-center justify-center gap-1.5 !py-2.5 !text-[12px]">
-                      <IconCopy size={13} /> {copied === 'phone' ? 'Copied' : 'Copy my number'}
+                    <button type="button" onClick={() => void copyText(code, 'merchant')} className="btn-dark flex items-center justify-center gap-1.5 !py-2.5 !text-[12px]">
+                      <IconCopy size={13} /> {copied === 'merchant' ? 'Copied' : 'Copy code'}
                     </button>
                   </div>
 

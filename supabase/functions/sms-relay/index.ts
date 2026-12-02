@@ -127,11 +127,12 @@ Deno.serve(async (req) => {
     // Still recorded, so turning the feature off does not lose the message and an
     // operator can see what was missed while it was off.
     await admin.rpc('record_sms_payment', {
-      p_reference: null,
-      p_phone: null,
+      p_mtn_reference: null,
+      p_payer_phone: null,
       p_amount_ugx: null,
       p_raw: clamp(text),
       p_relay_id: rel_id,
+      p_payer_name: null,
     })
     return json({ status: 'rejected', reason: 'sms deposits are switched off' })
   }
@@ -139,11 +140,13 @@ Deno.serve(async (req) => {
   const parsed = parseMtnSms(text, settings?.merchant_code ?? undefined)
 
   const { data, error } = await admin.rpc('record_sms_payment', {
-    p_reference: parsed.reference,
-    p_phone: parsed.payerPhone,
+    p_mtn_reference: parsed.reference,
+    p_payer_phone: parsed.payerPhone,
     p_amount_ugx: parsed.amountUgx,
     p_raw: clamp(text),
     p_relay_id: rel_id,
+    // The payer's NAME, which for a merchant till is the only identity there is.
+    p_payer_name: parsed.payerName,
   })
 
   if (error) {
@@ -160,7 +163,7 @@ Deno.serve(async (req) => {
     status: (data as Record<string, unknown>)?.status ?? 'unknown',
     parsed: {
       amount_ugx: parsed.amountUgx,
-      has_payer: parsed.payerPhone !== null,
+      matched_on: parsed.payerPhone ? 'phone' : parsed.payerName ? 'name' : 'nothing',
       problem: parsed.problem,
     },
   })

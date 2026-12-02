@@ -8,12 +8,15 @@ type Row = {
   id: string
   mtn_reference: string | null
   payer_phone: string | null
+  payer_name: string | null
   amount_ugx: number | null
   status: string
   reason: string | null
   received_at: string
   user_id: string | null
   username: string | null
+  /** who the NAME matched, when it matched one account. A proposal, not a fact. */
+  proposed_user_id: string | null
 }
 
 type Recent = {
@@ -95,7 +98,10 @@ export function AdminSms({ onHome }: { onHome: () => void }) {
 
   const open = (row: Row) => {
     setOpenId(row.id)
-    setPlayerId(row.user_id ?? '')
+    // Prefill from the phone match if there is one, else from the name proposal.
+    // The operator still has to press the button — a prefilled field is a
+    // suggestion, and this one decides whose wallet is credited.
+    setPlayerId(row.user_id ?? row.proposed_user_id ?? '')
     setReason('')
     setNote(null)
   }
@@ -240,7 +246,9 @@ export function AdminSms({ onHome }: { onHome: () => void }) {
               {row.amount_ugx !== null && (
                 <span className="num text-[13px] font-black text-white">UGX {money(row.amount_ugx)}</span>
               )}
-              {row.payer_phone && <span className="num text-[11.5px] text-slate-400">{row.payer_phone}</span>}
+              {row.payer_phone
+                ? <span className="num text-[11.5px] text-slate-400">{row.payer_phone}</span>
+                : row.payer_name && <span className="text-[11.5px] font-bold text-amber-200">{row.payer_name}</span>}
               {row.username && (
                 <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-white">{row.username}</span>
               )}
@@ -308,6 +316,14 @@ export function AdminSms({ onHome }: { onHome: () => void }) {
                     <IconClose size={13} /> Not a deposit
                   </button>
                 </div>
+
+                {!row.payer_phone && row.payer_name && (
+                  <p className="rounded-lg border border-amber-500/30 bg-amber-500/[0.07] px-2.5 py-1.5 text-[10.5px] leading-relaxed text-amber-100/90">
+                    This message has <b>no phone number</b> — MTN sends the payer&apos;s name instead.
+                    A name is not proof: anyone can register a wallet under any name, and two players
+                    can share one. Check the number with the player before you credit.
+                  </p>
+                )}
 
                 <p className="flex items-start gap-1.5 text-[10px] leading-relaxed text-slate-500">
                   <IconShield size={11} className="mt-px shrink-0" />

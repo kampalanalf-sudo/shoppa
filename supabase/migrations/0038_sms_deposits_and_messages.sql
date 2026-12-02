@@ -95,8 +95,16 @@ create table if not exists sms_payments (
   -- The network's transaction id: the dedupe key. Nullable because a message that
   -- failed to parse may have no id we could find — and we still keep it.
   mtn_reference  text,
-  -- The number the money came from, normalised to 2567XXXXXXXX.
+  -- The number the money came from, normalised to 2567XXXXXXXX. NULL when the
+  -- message carried no number, which is the normal case for a merchant till.
   payer_phone    text,
+  -- The name MTN printed, e.g. "ALFRED IDUSSO". For a till payment this is the
+  -- ONLY identity the message carries, so it is kept and shown rather than
+  -- discarded — and it is deliberately not enough to credit on.
+  payer_name     text,
+  -- Who we believe this is, when the match came from a name rather than a number.
+  -- A proposal: an admin confirms it, and nothing auto-credits from it.
+  proposed_user_id uuid references profiles(id) on delete set null,
   amount_ugx     bigint,
   -- 'pending'     matched, waiting for a decision (auto-credit off, or over a ceiling)
   -- 'credited'    money is in the player's wallet
@@ -215,7 +223,8 @@ create or replace function public.record_sms_payment(
   p_payer_phone   text,
   p_amount_ugx    bigint,
   p_raw           text,
-  p_relay_id      text default null
+  p_relay_id      text default null,
+  p_payer_name    text default null
 ) returns jsonb
 language plpgsql
 security definer
@@ -236,6 +245,8 @@ declare
   v_used       bigint;
   v_status     text;
   v_reason     text;
+  v_name       text := nullif(upper(btrim(coalesce(p_payer_name, ''))), '');
+  v_name_matches integer;
   v_balance    bigint;
   v_after      bigint;
 begin
@@ -271,15 +282,21 @@ begin
   end if;
 
   -- ---- a message we cannot read is kept, not guessed at.
-  if v_amount is null or v_amount <= 0 or v_phone is null then
-    insert into sms_payments (mtn_reference, payer_phone, amount_ugx, status, reason, raw, relay_id)
-    values (v_ref, v_phone, v_amount, 'unparsed',
+  --
+  -- An amount is still mandatory. An IDENTITY is now either a phone number or a
+  -- name: a merchant-till confirmation carries the payer's NAME and no number at
+  -- all, which is the format MTN actually sends. Requiring a number here is what
+  -- made every real message unparsed.
+  if v_amount is null or v_amount <= 0 or (v_phone is null and v_name is null) then
+    insert into sms_payments (mtn_reference, payer_phone, payer_name, amount_ugx, status, reason, raw, relay_id)
+    values (v_ref, v_phone, v_name, v_amount, 'unparsed',
             'could not read ' ||
-              case when v_phone is null then 'a payer number' else 'an amount' end ||
+              case when v_amount is null or v_amount <= 0 then 'an amount'
+                   else 'a payer name or number' end ||
               ' out of the message', p_raw, p_relay_id);
     return jsonb_build_object(
       'status', 'unparsed',
-      'reason', 'the message did not contain a payer number and an amount'
+      'reason', 'the message did not contain an amount and a payer name or number'
     );
   end if;
 
@@ -293,35 +310,86 @@ begin
     );
   end if;
 
-  -- ---- gate 3: attribution. Exactly one account, or nothing.
-  select count(*) into v_matches
-    from profiles p
-   where public.normalise_phone(p.phone) = v_phone;
+  -- ---- gate 3: attribution.
+  --
+  -- A PHONE NUMBER IS PROOF. A NAME IS A LEAD.
+  --
+  -- When the message carries the payer's number, exactly one account must hold it
+  -- and the payment is then certain. When it carries only a name — which is the
+  -- format MTN actually sends for a merchant till — the name is a SUGGESTION and
+  -- is never enough to credit on its own.
+  --
+  -- That is not caution for its own sake. MTN prints the name the PAYER registered
+  -- on their own SIM, and nothing verifies it: anyone can register a wallet as
+  -- "ALFRED IDUSSO". Names also repeat, and two players genuinely called JOHN
+  -- OKETCH are not a hypothesis. Crediting on a name alone would be a way to take
+  -- money from a real payment and put it in the wrong balance, with the payer's
+  -- own confirmation text as the alibi.
+  --
+  -- So: a phone match credits; a name match only PROPOSES a player, and the
+  -- payment is queued with that proposal attached. An admin confirms in one click.
+  if v_phone is not null then
+    select count(*) into v_matches
+      from profiles p
+     where public.normalise_phone(p.phone) = v_phone;
 
-  if v_matches = 0 then
-    insert into sms_payments (mtn_reference, payer_phone, amount_ugx, status, reason, raw, relay_id)
-    values (v_ref, v_phone, v_amount, 'unmatched',
-            'no account holds that number', p_raw, p_relay_id);
+    if v_matches = 0 then
+      insert into sms_payments (mtn_reference, payer_phone, payer_name, amount_ugx, status, reason, raw, relay_id)
+      values (v_ref, v_phone, v_name, v_amount, 'unmatched',
+              'no account holds that number', p_raw, p_relay_id);
+      return jsonb_build_object(
+        'status', 'unmatched',
+        'reason', 'no account holds that number',
+        'phone', v_phone
+      );
+    end if;
+
+    if v_matches > 1 then
+      insert into sms_payments (mtn_reference, payer_phone, payer_name, amount_ugx, status, reason, raw, relay_id)
+      values (v_ref, v_phone, v_name, v_amount, 'ambiguous',
+              format('%s accounts hold that number — an admin must choose', v_matches),
+              p_raw, p_relay_id);
+      return jsonb_build_object(
+        'status', 'ambiguous',
+        'reason', format('%s accounts hold that number', v_matches),
+        'phone', v_phone
+      );
+    end if;
+
+    select id into v_uid from profiles p where public.normalise_phone(p.phone) = v_phone limit 1;
+  else
+    -- Name-only. Count the accounts whose name could be this payer, so the queue
+    -- can say "one candidate" rather than making someone type a username.
+    select count(*) into v_name_matches
+      from profiles p
+     where upper(btrim(coalesce(p.display_name, ''))) = v_name
+        or upper(btrim(coalesce(p.username, ''))) = v_name;
+
+    select id into v_uid
+      from profiles p
+     where upper(btrim(coalesce(p.display_name, ''))) = v_name
+        or upper(btrim(coalesce(p.username, ''))) = v_name
+     order by created_at
+     limit 1;
+
+    insert into sms_payments (mtn_reference, payer_phone, payer_name, amount_ugx, status, reason, raw, relay_id, proposed_user_id)
+    values (v_ref, null, v_name, v_amount, 'pending',
+            case
+              when v_name_matches = 0 then 'the message names a payer with no account — an admin must identify them'
+              when v_name_matches = 1 then 'matched by name only — a name is not proof, an admin must confirm'
+              else format('%s accounts have that name — an admin must choose', v_name_matches)
+            end,
+            p_raw, p_relay_id,
+            case when v_name_matches >= 1 then v_uid end);
+
     return jsonb_build_object(
-      'status', 'unmatched',
-      'reason', 'no account holds that number',
-      'phone', v_phone
+      'status', 'pending',
+      'reason', case when v_name_matches = 0
+                     then 'no account has that name'
+                     else 'matched by name only — awaiting confirmation' end,
+      'name_matches', v_name_matches
     );
   end if;
-
-  if v_matches > 1 then
-    insert into sms_payments (mtn_reference, payer_phone, amount_ugx, status, reason, raw, relay_id)
-    values (v_ref, v_phone, v_amount, 'ambiguous',
-            format('%s accounts hold that number — an admin must choose', v_matches),
-            p_raw, p_relay_id);
-    return jsonb_build_object(
-      'status', 'ambiguous',
-      'reason', format('%s accounts hold that number', v_matches),
-      'phone', v_phone
-    );
-  end if;
-
-  select id into v_uid from profiles p where public.normalise_phone(p.phone) = v_phone limit 1;
 
   -- A suspended account does not get credited automatically: money arriving for a
   -- suspended player is a conversation, and an admin can still release it.
@@ -388,9 +456,9 @@ begin
 end $$;
 
 -- The money printer's second handle. service_role only, like the merchant one.
-revoke all on function public.record_sms_payment(text, text, bigint, text, text)
+revoke all on function public.record_sms_payment(text, text, bigint, text, text, text)
   from public, anon, authenticated;
-grant execute on function public.record_sms_payment(text, text, bigint, text, text)
+grant execute on function public.record_sms_payment(text, text, bigint, text, text, text)
   to service_role;
 
 /**
@@ -436,7 +504,11 @@ begin
     raise exception 'that message has no usable amount' using errcode = '22023';
   end if;
 
-  if v_uid is null then v_uid := v_row.user_id; end if;
+  -- Whose payment it is, in order of certainty: what the admin said, then the
+  -- phone match, then the NAME PROPOSAL. The proposal is last on purpose — it is
+  -- the weakest evidence and it is only ever used when a person has pressed
+  -- release having seen it on screen. Clearing this by accident credits a name.
+  if v_uid is null then v_uid := coalesce(v_row.user_id, v_row.proposed_user_id); end if;
   if v_uid is null then
     raise exception 'choose the player this payment belongs to' using errcode = '22023';
   end if;
@@ -466,12 +538,15 @@ begin
             'currency', 'UGX',
             'amount_ugx', v_row.amount_ugx,
             'payer_phone', v_row.payer_phone,
+            'payer_name', v_row.payer_name,
+            'matched_by_name', v_row.user_id is null and v_row.proposed_user_id is not null,
             'mtn_reference', v_row.mtn_reference));
 
   insert into admin_actions (admin_id, action, target_id, detail)
   values (p_admin, 'release_sms_deposit', v_uid,
           jsonb_build_object('sms_payment', p_id, 'amount_ugx', v_row.amount_ugx,
-                             'payer_phone', v_row.payer_phone, 'balance_after', v_after));
+                             'payer_phone', v_row.payer_phone, 'payer_name', v_row.payer_name,
+                             'balance_after', v_after));
 
   return jsonb_build_object(
     'status', 'credited', 'user', v_uid, 'credited_px', v_px, 'balance', v_after
@@ -559,8 +634,9 @@ grant execute on function public.my_pay_reference() to authenticated, service_ro
  */
 create or replace function public.sms_payment_queue(p_limit integer default 100)
 returns table (
-  id uuid, mtn_reference text, payer_phone text, amount_ugx bigint, status text,
-  reason text, received_at timestamptz, user_id uuid, username text
+  id uuid, mtn_reference text, payer_phone text, payer_name text, amount_ugx bigint,
+  status text, reason text, received_at timestamptz, user_id uuid, username text,
+  proposed_user_id uuid
 )
 language plpgsql
 stable
@@ -580,10 +656,14 @@ begin
   end if;
 
   return query
-    select s.id, s.mtn_reference, s.payer_phone, s.amount_ugx, s.status, s.reason,
-           s.received_at, s.user_id, p.username
+    select s.id, s.mtn_reference, s.payer_phone, s.payer_name, s.amount_ugx, s.status,
+           s.reason, s.received_at, s.user_id,
+           coalesce(p.username, pp.username) as username, s.proposed_user_id
       from sms_payments s
       left join profiles p on p.id = s.user_id
+      -- When the payment is only PROPOSED, show the person it is proposed for, so
+      -- the queue reads "ALFRED IDUSSO → alfred" instead of two unrelated facts.
+      left join profiles pp on pp.id = s.proposed_user_id
      where s.status in ('pending','unmatched','ambiguous','unparsed')
      order by s.received_at
      limit greatest(1, least(p_limit, 500));
