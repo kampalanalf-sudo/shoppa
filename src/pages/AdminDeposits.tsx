@@ -18,7 +18,7 @@ type RecentRow = {
   user_id: string
   /** what the player asked for, in shillings */
   amount_ugx: number
-  /** what was actually credited, in PX (10 per shilling) */
+  /** what was actually credited, in the internal unit (10 per shilling) */
   credited_px: number
   mtn_reference: string | null
   credited_at: string | null
@@ -120,10 +120,13 @@ export function AdminDeposits({ onHome }: { onHome: () => void }) {
       )
       const d = body.deposit
       const mismatch = d?.mismatch_ugx ?? 0
+      // Everything the operator reads is in shillings: a statement is in
+      // shillings, the player spoke in shillings, and a second unit in the middle
+      // is one more thing to divide by ten at the wrong moment.
       setNote(
-        `Credited ${row.username} — UGX ${money(ugx)} → ${money(d?.credited_px ?? ugx * 10)} PX.` +
-          (mismatch !== 0 ? ` The player asked for UGX ${money(row.amount_ugx)}; the difference is recorded.` : '') +
-          ` Balance now ${money(d?.balance ?? 0)} PX.`,
+        `Credited ${row.username} UGX ${money(ugx)}.` +
+          (mismatch !== 0 ? ` They asked for UGX ${money(row.amount_ugx)}; the difference is recorded.` : '') +
+          ` Balance now UGX ${money(Math.round((d?.balance ?? 0) / 10))}.`,
       )
       setOpenCode(null)
       await load()
@@ -148,9 +151,9 @@ export function AdminDeposits({ onHome }: { onHome: () => void }) {
       )
       const d = body.deposit
       setNote(
-        `Reversed ${row.code} — recovered ${money(d?.recovered_px ?? 0)} PX.` +
+        `Reversed ${row.code} — recovered UGX ${money(Math.round((d?.recovered_px ?? 0) / 10))}.` +
           ((d?.shortfall_px ?? 0) > 0
-            ? ` ${money(d?.shortfall_px ?? 0)} PX had already been played and is recorded as a shortfall.`
+            ? ` UGX ${money(Math.round((d?.shortfall_px ?? 0) / 10))} had already been played and is recorded as a shortfall.`
             : ''),
       )
       setReversing(null)
@@ -313,7 +316,7 @@ export function AdminDeposits({ onHome }: { onHome: () => void }) {
                     <p className="mt-0.5 text-[9.5px] text-slate-600">
                       {Number(amount) > 0 && Number(amount) !== Number(row.amount_ugx)
                         ? `Differs from the UGX ${money(row.amount_ugx)} the player asked for — the difference is recorded.`
-                        : `10 PX per shilling → ${money((Number(amount) || 0) * 10)} PX.`}
+                        : `Credits UGX ${money(Number(amount) || 0)} to the player's balance.`}
                     </p>
 
                     <p className="label mt-1.5">Note (optional)</p>
@@ -331,7 +334,7 @@ export function AdminDeposits({ onHome }: { onHome: () => void }) {
                       onClick={() => void credit(row)}
                       className="btn-primary mt-2 w-full !py-2 !text-[12px] disabled:opacity-40"
                     >
-                      {busy ? 'Crediting…' : `Credit ${row.username} ${money((Number(amount) || 0) * 10)} PX`}
+                      {busy ? 'Crediting…' : `Credit ${row.username} UGX ${money(Number(amount) || 0)}`}
                     </button>
                     <p className="mt-1.5 text-[9.5px] leading-relaxed text-slate-600">
                       This puts real money in the player's balance immediately and records you as the
@@ -371,7 +374,9 @@ export function AdminDeposits({ onHome }: { onHome: () => void }) {
                       <span className="num text-[11.5px] font-bold text-slate-300">
                         UGX {money(row.amount_ugx)}
                       </span>
-                      <span className="num text-[10px] text-emerald-300">+{money(row.credited_px)} PX</span>
+                      <span className="num text-[10px] text-emerald-300">
+                        +UGX {money(Math.round(row.credited_px / 10))}
+                      </span>
                       {row.status === 'reversed' && (
                         <span className="rounded bg-rose-500/15 px-1 text-[9px] font-bold text-rose-300">
                           reversed

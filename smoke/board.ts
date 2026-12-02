@@ -78,6 +78,29 @@ class Stub {
 
     if (table === 'rpc/cancel_round') return null
 
+    /*
+     * The play gate.
+     *
+     * `play` asks PostgREST for `play_status` before it will start a round, and
+     * refuses with a 503 if it cannot get an answer — deliberately, so that an
+     * outage can never quietly disable the age and exclusion limits. That left
+     * this stub unable to start ANY round once 0032 moved the gate into the
+     * database: every board assertion below was unreachable, and the step failed
+     * with "we could not check your account just now" rather than a board bug.
+     *
+     * Answering it here is the point of the test: the gate is allowed to say yes,
+     * and everything after it — the hidden board, the payout, the double cash-out
+     * — is what is being checked.
+     */
+    if (table === 'rpc/play_status') {
+      return {
+        age_ok: true, age_verified: true, age_required: 25, excluded: false,
+        headroom: { daily_limit: null, weekly_limit: null, daily_used: 0, weekly_used: 0, daily_left: null, weekly_left: null, at_limit: false },
+        limits: null,
+        float: { eligible: false, limit: 0, reason: 'test' },
+      }
+    }
+
     if (table === 'rpc/start_board_round') {
       const id = this.nextId++
       const wager = Number(body?.p_wager_px)

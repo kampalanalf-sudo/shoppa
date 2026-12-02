@@ -392,13 +392,11 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
                     player their own number back would hide a shortfall.
                   */}
                   <p className="flex items-center justify-center gap-1.5 text-[13px] font-bold text-emerald-300">
-                    <IconCheck size={14} /> Payment matched — {money(credited.credited_px ?? 0)} PX credited
+                    <IconCheck size={14} /> Payment matched —{' '}
+                    {money(Math.round((credited.credited_px ?? credited.amount_ugx * 10) / 10))} credited
                   </p>
                   <p className="mt-1 text-[11px] text-slate-400">
-                    {credited.credited_px
-                      ? `UGX ${money(Math.round(credited.credited_px / 10))}`
-                      : `UGX ${money(credited.amount_ugx)}`}
-                    {' · '}reference {credited.code}. Your balance has been updated.
+                    UGX{' · '}reference {credited.code}. Your balance has been updated.
                   </p>
                   <button
                     type="button"

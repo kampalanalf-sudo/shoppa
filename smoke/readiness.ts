@@ -17,7 +17,8 @@
 //
 // These checks are on the REAL modules, injected with different env values, so
 // the answer here is the answer production will give.
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync } from 'node:fs'
+import { execSync } from 'node:child_process'
 
 // The payment client is a Deno module and reads Deno.env at import time. Under
 // Node that is a ReferenceError before any assertion runs, so the shim is
@@ -184,6 +185,24 @@ check('and it reads the balance from the server row, not a local seed',
   /serverWallet\.balance_px/.test(store))
 check('the deposit page refreshes once the payment is matched',
   /status === 'credited'[\s\S]{0,200}refreshWallet\(\)/.test(read('src/pages/Deposit.tsx')))
+
+// ------------------------ every migration a test reads is actually in git ----
+// 0028_max_win_cap.sql was applied to the live database months ago, referenced
+// by test:spins, and never committed. Nothing noticed until a clean checkout ran
+// the test and got ENOENT — which killed the Pages deploy three merges in a row,
+// so the site was stale while CI went red for a reason nobody could see.
+//
+// A test that reads a file is a dependency on that file existing. This asserts
+// the dependency for the whole directory rather than waiting for the next one.
+const migrationFiles = readdirSync('supabase/migrations').filter((f) => f.endsWith('.sql'))
+const trackedMigrations = execSync('git ls-files supabase/migrations', { encoding: 'utf8' })
+  .split('\n').filter((f) => f.endsWith('.sql')).map((f) => f.split('/').pop() as string)
+const untracked = migrationFiles.filter((f) => !trackedMigrations.includes(f))
+check('every migration on disk is committed, so a clean checkout can run the tests',
+  untracked.length === 0, untracked.join(', ') || 'all tracked')
+check('the migrations a smoke test reads by name are among them',
+  migrationFiles.includes('0028_max_win_cap.sql'),
+  migrationFiles.length ? 'checked' : 'none found')
 
 // ------------------------------ Vercel is not a host, so it is not a gate ----
 // Every pull request carried a red Vercel check, on every commit, back before
