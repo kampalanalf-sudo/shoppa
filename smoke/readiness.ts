@@ -319,6 +319,34 @@ check('the relay signs with the same canonical string the edge function checks',
   read('supabase/functions/sms-relay/index.ts').includes('`${rel_id}.${stamp}.${raw}`') &&
   read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java').includes('relayId + "." + stamp + "." + payload'))
 
+/*
+ * The messaging framework the owner asked for: a broadcast to everyone that shows
+ * UPON LOGIN, and private messages only the intended player receives.
+ *
+ * Both halves are asserted because both can fail quietly. A greeting that does not
+ * render is invisible in every test that does not look for it, and a private
+ * message leaking to another account is the kind of bug that is only noticed by
+ * the person whose news it was not.
+ */
+const loginMsgs = read('src/components/LoginMessages.tsx')
+check('an unread message greets the player at login, not only behind the bell',
+  /LoginMessages/.test(read('src/App.tsx')) && /my_messages/.test(loginMsgs))
+check('the login greeting shows only when something is unread',
+  /unread === 0/.test(loginMsgs))
+check('the login greeting is shown once per sign-in, keyed on the user',
+  /sessionStorage/.test(loginMsgs) && /fb\.loginmsgs\./.test(loginMsgs))
+check('the greeting reads the server-filtered list, so no client can ask for another player',
+  /rpc\('my_messages'\)/.test(loginMsgs) && !/userId|user_id/.test(loginMsgs.split('my_messages')[0] ?? ''))
+check('the message centre scopes a direct message to its recipient',
+  /audience = 'all' or m\.user_id = v_uid/.test(sql38))
+check('sending is service_role only, so a player cannot broadcast',
+  /grant execute on function public\.send_message[\s\S]{0,120}to service_role/.test(sql38))
+check('an operator can broadcast to everyone and to one player',
+  // The database rejects any audience other than the two it knows.
+  /p_audience not in \('all','user'\)/.test(sql38) &&
+  // ...and the composer offers exactly those two.
+  /useState<'all' \| 'user'>/.test(read('src/pages/AdminMessages.tsx')))
+
 check('a name alone is never enough to credit',
   /matched by name only — a name is not proof/.test(sql38))
 
