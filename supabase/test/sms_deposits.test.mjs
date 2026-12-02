@@ -597,6 +597,43 @@ console.log("\nno withdrawal before a deposit");
   check("a merchant-code deposit also opens withdrawals", ok === "allowed", ok);
 }
 
+{
+  /*
+   * The gateway era. Four real deposits went through ZENGAPAY before the merchant
+   * code existed, and the player who made them must not be locked out by a rule
+   * written after the fact. This is the case that would have gone wrong in
+   * production: it is invisible in a fresh test database, where nobody has a
+   * gateway deposit at all.
+   */
+  const early = await player({ phone: "0779000444" })
+  await db.query(`update wallets set balance_px = 11000 where user_id=$1`, [early.id])
+  await db.query(
+    `insert into ledger (user_id, kind, delta_px, balance_after, ref, meta)
+     values ($1,'adjustment',600,600,'TOP-MWZSSJUU','{"kind":"deposit","amount":600,"currency":"UGX"}'::jsonb)`,
+    [early.id])
+
+  const ok = await as_(early,
+    `insert into cashouts (user_id, kind, amount_px, ugx, phone, rail)
+     values ($1,'momo',5000,500,'0779000444','MTN')`, [early.id]).then(
+    () => "allowed", (e) => String(e.message ?? e));
+  check("a deposit made through the old gateway still opens withdrawals", ok === "allowed", ok)
+}
+
+{
+  // And the reverse: a grant is not a deposit, however it is labelled.
+  const granted = await player({ phone: "0779000455" })
+  await db.query(`update wallets set balance_px = 50000 where user_id=$1`, [granted.id])
+  await db.query(
+    `insert into ledger (user_id, kind, delta_px, balance_after, ref, meta)
+     values ($1,'grant',50000,50000,'BONUS-1','{"kind":"bonus"}'::jsonb)`, [granted.id])
+
+  const blocked = await as_(granted,
+    `insert into cashouts (user_id, kind, amount_px, ugx, phone, rail)
+     values ($1,'momo',5000,500,'0779000455','MTN')`, [granted.id]).then(
+    () => "allowed", (e) => String(e.message ?? e));
+  check("a bonus grant is still not a deposit", /Deposit before you can withdraw/.test(blocked ?? ""), blocked)
+}
+
 // ------------------------------------------------------------------ summary --
 console.log(`\n${pass} passed, ${failures.length} failed`);
 if (failures.length) {

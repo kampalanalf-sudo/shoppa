@@ -1093,11 +1093,21 @@ grant execute on function public.message_log(integer) to authenticated, service_
 --
 -- WHAT COUNTS AS A DEPOSIT
 --
--- Either route: a merchant deposit credited by an admin (0037), or an SMS-relayed
--- payment credited automatically. Both are real money. Play credit, bonuses, rain,
--- free spins and admin adjustments are NOT — otherwise an account that has only
--- ever been given credit could drain the float in cash, which is the whole thing
--- this rule exists to prevent.
+-- ANY of the three routes real money can arrive by:
+--
+--   1. a merchant deposit credited by an admin (0037),
+--   2. an SMS-relayed payment credited automatically,
+--   3. a GATEWAY deposit — the rail that was live before the merchant code.
+--
+-- The third one is not theoretical. Four real deposits went through the gateway
+-- before it was retired, all by one player. A rule that knew only about the two
+-- new routes would lock out the only person who had actually funded an account,
+-- which is precisely backwards: the honest player punished, the free-credit farm
+-- unaffected.
+--
+-- Play credit, bonuses, rain, free spins and admin adjustments are NOT deposits —
+-- otherwise an account that has only ever been given credit could drain the float
+-- in cash, which is the whole thing this rule exists to prevent.
 --
 -- Existing players are not stranded by this: a cashout already in flight is not
 -- affected (the trigger fires on INSERT only), and the admin can still credit a
@@ -1122,6 +1132,14 @@ begin
   ) and not exists (
     select 1 from sms_payments s
      where s.user_id = new.user_id and s.status = 'credited'
+  ) and not exists (
+    -- A gateway deposit. Matched on the ledger's own marker: the ledger is what
+    -- records money that actually arrived, and unlike a deposits table it cannot
+    -- be edited after the fact.
+    select 1 from ledger l
+     where l.user_id = new.user_id
+       and l.kind = 'adjustment'
+       and l.meta->>'kind' = 'deposit'
   ) then
     -- The message is shown verbatim to the player, so it names the next step
     -- rather than the rule they broke.
