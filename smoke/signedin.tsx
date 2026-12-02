@@ -123,11 +123,11 @@ const ROUTES: { hash: string; name: string; marker: RegExp }[] = [
   { hash: '#support', name: 'support', marker: /Customer care/ },
   { hash: '#cashout', name: 'cashout', marker: /Available to cash out|You receive/ },
   { hash: '#proxicash', name: 'proxicash', marker: /You send/ },
-  // The deposit page. The marker is the LOCKED number, not just the word
-  // "Deposit": the requirement is that the player's own number is shown and
-  // cannot be typed over, and a marker that only found the heading would pass on
-  // a page that still had a free-text phone field.
-  { hash: '#deposit', name: 'deposit', marker: /not editable/ },
+  // The deposit page. The marker is the MERCHANT CODE, not just the word
+  // "Deposit": the whole promise of this screen now is that it tells the player
+  // where to pay. A marker that only found the heading would pass on a page whose
+  // details call failed and which was therefore showing nothing they could act on.
+  { hash: '#deposit', name: 'deposit', marker: /19183723/ },
   { hash: '#float', name: 'float', marker: /Your limit|No float available/ },
   // The sponsor's page. It must paint for a player too, because a player can
   // open their own link before sending it.

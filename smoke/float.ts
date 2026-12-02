@@ -155,13 +155,41 @@ ok('the client speaks to it by name', /functions\/v1.*gift|SUPABASE_FUNCTIONS_UR
 // --------------------------------------------------- the deposit page's own number --
 
 ok('the deposit page reads the number from the account', /profile\?\.phone/.test(depositPage))
-ok('it renders that number read-only rather than as an editable field',
-  /locked/.test(depositPage) && /not editable/.test(depositPage))
+// The number is no longer CHARGED — a merchant-code payment happens in the
+// player's own USSD session and never touches our gateway. What it is now is a
+// hint for the operator matching a statement line, which is why it is labelled
+// as optional and why it is never sent anywhere with an amount attached.
+ok('a number on file is shown back as a fact, not as an editable field',
+  /Number on file/.test(depositPage))
+ok('and the page says why it is there: matching the payment faster',
+  /match your payment faster/i.test(depositPage))
 ok('there is no free-text phone input in the paying path',
   !/value=\{phone\}/.test(depositPage))
-ok('a deposit is charged to the account number, not to a typed one',
-  /phone: own,/.test(depositPage))
+ok('the page never charges the account number through the gateway',
+  !/collect\(/.test(depositPage) && !/phone: own,/.test(depositPage))
 ok('a missing number is asked for once and saved', /updateProfile\(\{ phone/.test(depositPage))
+
+// The credit is not automatic, and the page must not imply that it is. A
+// merchant payment has no callback; saying "credited instantly" here would be a
+// lie the player discovers by waiting.
+ok('the page states that a person matches the payment, not a webhook',
+  /credited when we match/i.test(depositPage) && /statement/i.test(depositPage))
+ok('the reference is required and displayed large, because it is the match key',
+  /Payment reference/.test(depositPage))
+// Comments are stripped first: the page explains WHY the number is not hardcoded,
+// and naming the number in that explanation is not the same as using it. A check
+// that forbids the prose too would just teach the next person to delete the
+// reason rather than keep the rule.
+const depositCode = depositPage
+  .replace(/\/\*[\s\S]*?\*\//g, '')        // block comments, across lines
+  .split('\n').map((l) => l.replace(/\/\/.*$/, '')).join('\n')  // then line comments
+ok('the merchant code comes from settings rather than the bundle',
+  /merchantPayDetails/.test(depositCode) && !/19183723/.test(depositCode))
+// An empty fallback is right: no code means "we do not know where to send money",
+// and the screen says so. What must never exist is a DIGIT fallback, which would
+// quietly keep telling players to pay into a code the operator has retired.
+ok('and there is no digit fallback, so a settings change cannot strand players',
+  !/details\?\.code\s*\|\|\s*'[0-9]/.test(depositCode))
 
 // ------------------------------------------------------------- navigation ----
 

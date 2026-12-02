@@ -274,8 +274,18 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
     return h >= 1 ? `${h}h left` : `${Math.max(1, Math.floor(ms / 60_000))}m left`
   }, [deposit])
 
-  const code = details?.code || '19183723'
+  /*
+   * No fallback code.
+   *
+   * A hardcoded 19183723 in the bundle would be a number the operator cannot
+   * retire: change it in `gaming_settings` and every player whose details call
+   * failed would be told to pay into an account nobody is watching. If the
+   * details did not load, the honest answer is that we do not know where to send
+   * money yet — not a guess at a bank account.
+   */
+  const code = details?.code || ''
   const network = details?.network || 'MTN'
+  const payReady = details !== null && details.enabled && code !== ''
 
   return (
     <div className="mx-auto w-full max-w-[520px] px-3 py-4">
@@ -462,7 +472,14 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
                     Cancel this reference
                   </button>
                 </>
-              ) : details && !details.enabled ? (
+              ) : !details ? (
+                <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-3 text-center">
+                  <p className="text-[13px] font-bold text-white">Checking where to pay…</p>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    If this stays here, deposits are unavailable right now — nothing has been charged.
+                  </p>
+                </div>
+              ) : !details.enabled ? (
                 <div className="rounded-xl border border-white/10 bg-white/[0.03] px-3 py-3 text-center">
                   <p className="text-[13px] font-bold text-white">Deposits are paused</p>
                   <p className="mt-1 text-[11px] text-slate-500">
@@ -485,7 +502,7 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
                   <button
                     type="button"
                     onClick={() => void getReference()}
-                    disabled={busy}
+                    disabled={busy || !payReady}
                     className="btn-primary w-full !py-3 !text-[13px] disabled:opacity-60"
                   >
                     {busy ? 'Getting a reference…' : `Get a reference for UGX ${money(ugx)}`}
