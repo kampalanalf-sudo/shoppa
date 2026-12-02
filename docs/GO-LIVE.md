@@ -397,6 +397,56 @@ player, 72-hour expiry, 10 PX per shilling — the same peg as every other depos
 alongside it. Two rails that both work is the correct end state for a market
 where mobile money fails often; one rail that works is a single point of failure.
 
+### 3c-ter. The SMS relay — the secret, and where each half goes
+
+There is **no secret to look up**. `SMS_RELAY_SECRET` is a password you invent,
+and it is the only thing standing between the internet and the credits path, so
+it must be long and random. It lives in two places, and both must match exactly:
+
+| Where | What it is | How it gets there |
+|---|---|---|
+| Supabase, the `sms-relay` function | an Edge Function secret | dashboard → **Edge Functions → Secrets**, or `supabase secrets set` |
+| The phone in the shop | a field in the relay app's settings | typed once when the relay app is set up |
+
+Generate one with:
+
+```bash
+openssl rand -hex 32
+```
+
+That prints 64 hex characters. Use the whole thing — a short or human-typed
+secret is the whole vulnerability, because there is no rate limit that saves you
+if someone can guess the key.
+
+```bash
+supabase secrets set --project-ref dtroufrfavmjldtlprpn \
+  SMS_RELAY_SECRET=<the 64 characters>
+```
+
+**The failure modes, and what each looks like:**
+
+| Symptom | Meaning |
+|---|---|
+| `503 relay is not configured` | `SMS_RELAY_SECRET` is not set. Nothing is accepted, which is correct — it fails closed. |
+| `401 bad signature` | the phone's copy and Supabase's copy differ. Re-paste both. |
+| `401 stale or invalid timestamp` | the phone's clock is more than five minutes out. Fix the phone's time. |
+| `401 missing relay headers` | the relay app is not the version that signs requests. |
+
+**Two rules that matter more than they look:**
+
+1. **Do not reuse this secret anywhere.** It is not the ZENGAPAY secret, not a
+   Supabase key. If it leaks, someone can post payments to the relay — though
+   they still cannot invent money, because every message is parsed here and
+   credited against a unique MTN transaction id.
+2. **Rotating it stops the phone silently, and that is fine.** Change it in both
+   places; until both match, every message is refused and nothing is lost,
+   because refusals are not recorded as payments. The messages stay on the phone.
+
+**Getting the phone's half is blocked on the app existing.** The relay APK is a
+separate Android app for the dedicated phone and has not been written yet. Until
+it is, the edge function is deployed and dormant: it accepts nothing because
+nothing signs for it.
+
 ### 3d. No store product, no per-product email matching
 
 ZENGAPAY has no hosted-store cart. Two consequences, both simplifications:
