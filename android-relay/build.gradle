@@ -1,5 +1,15 @@
 // android-relay/build.gradle
+//
+// The Android Gradle Plugin has to be resolvable from HERE as well as from the
+// plugin repositories in settings.gradle — a buildscript classpath is resolved
+// before those settings apply, so omitting `repositories` below produces
+// "Could not find com.android.tools.build:gradle" even though settings.gradle
+// looks correct.
 buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
     dependencies {
         classpath 'com.android.tools.build:gradle:8.13.0'
     }

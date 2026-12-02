@@ -10,8 +10,6 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.util.concurrent.TimeUnit;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -68,7 +66,13 @@ final class RelaySender {
             // The SMS's own timestamp, so a message that sat in a queue while the
             // phone was offline is still recorded as having arrived when it did
             // rather than when it was finally sent.
-            o.put("received_at", new java.util.Date(smsTimestamp).toInstant().toString());
+            // Formatted by hand, not via Date#toInstant(): that is API 26 and this
+            // app supports 24, where it throws NoSuchMethodError — inside a
+            // receiver, on a phone in a shop, with nobody reading a stack trace.
+            java.text.SimpleDateFormat iso =
+                    new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US);
+            iso.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+            o.put("received_at", iso.format(new java.util.Date(smsTimestamp)));
             payload = o.toString();
         } catch (Exception e) {
             RelayStore.record(ctx, "Could not build the request", String.valueOf(e.getMessage()), false);
@@ -139,7 +143,11 @@ final class RelaySender {
             byte[] raw = mac.doFinal(message.getBytes(StandardCharsets.UTF_8));
 
             StringBuilder hex = new StringBuilder(raw.length * 2);
-            for (byte b : raw) hex.append(String.format("%02x", b));
+            for (byte b : raw) {
+                // Locale.US on purpose. A locale-sensitive formatter is the classic
+                // way a signature becomes wrong on one device and right on another.
+                hex.append(String.format(java.util.Locale.US, "%02x", b));
+            }
             return hex.toString();
         } catch (Exception e) {
             Log.e(TAG, "signing failed", e);
@@ -163,17 +171,5 @@ final class RelaySender {
         } catch (Exception e) {
             return "";
         }
-    }
-
-    /** Unused today; kept so a future retry can back off without a new import. */
-    static void pause(long ms) {
-        try { TimeUnit.MILLISECONDS.sleep(ms); } catch (InterruptedException ignored) { }
-    }
-
-    /** Constant-time compare, if a future version ever needs to check a value locally. */
-    static boolean safeEquals(String a, String b) {
-        return MessageDigest.isEqual(
-                a == null ? new byte[0] : a.getBytes(StandardCharsets.UTF_8),
-                b == null ? new byte[0] : b.getBytes(StandardCharsets.UTF_8));
     }
 }
