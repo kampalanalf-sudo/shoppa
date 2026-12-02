@@ -185,6 +185,19 @@ check('and it reads the balance from the server row, not a local seed',
 check('the deposit page refreshes once the payment is matched',
   /status === 'credited'[\s\S]{0,200}refreshWallet\(\)/.test(read('src/pages/Deposit.tsx')))
 
+// ------------------------------ Vercel is not a host, so it is not a gate ----
+// Every pull request carried a red Vercel check, on every commit, back before
+// this branch existed. It was deploying a build nobody visits: the site ships
+// from GitHub Pages and the API from Supabase Edge Functions. A permanently red
+// check trains people to ignore CI, which is worse than having no check at all.
+const vercel = JSON.parse(read('vercel.json')) as {
+  git?: { deploymentEnabled?: boolean }; rewrites?: unknown[]
+}
+check('Vercel does not deploy on push, because it does not serve the site',
+  vercel?.git?.deploymentEnabled === false, String(vercel?.git?.deploymentEnabled))
+check('the SPA still has its fallback rewrite, so a deep link is not a 404',
+  Array.isArray(vercel?.rewrites) && vercel.rewrites.length > 0)
+
 // --------------------------- the merchant-code rail cannot credit by itself --
 // The gateway called us back. A merchant code calls nobody, so a deposit is a
 // line on a statement that a person has to read. That makes the crediting
