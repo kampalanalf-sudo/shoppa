@@ -43,6 +43,7 @@ import { Wheel } from './games/Wheel'
 import { Tower } from './games/Tower'
 import { Roulette } from './games/Roulette'
 import { Messages } from './pages/Messages'
+import { LoginMessages } from './components/LoginMessages'
 import { Privacy } from './pages/Privacy'
 import { Responsible } from './pages/Responsible'
 import type { GameId } from './lib/types'
@@ -472,6 +473,12 @@ function Shell() {
       />
       <ChatDock onOpenRoom={() => setRoomOpen(true)} />
       {roomOpen && <ChatRoom onClose={() => setRoomOpen(false)} />}
+      {/*
+        The login greeting. Sits above everything except toasts, and shows only
+        when something is unread — see the note at the top of the component for
+        why this is not a message centre.
+      */}
+      <LoginMessages onOpenAll={() => setView({ name: 'messages' })} />
       <WinFlash />
       <InstallPrompt />
       <Toasts />
