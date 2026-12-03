@@ -86,6 +86,22 @@ public class RelayActivity extends Activity {
         grant.setOnClickListener(v -> requestSms());
         root.addView(grant);
 
+        /*
+         * The first thing anyone should press.
+         *
+         * A real payment is a bad first test: if it fails, a player is waiting and
+         * nobody knows whether the fault is the secret, the clock, the network or
+         * the parser. This checks all of them and moves no money.
+         */
+        Button test = new Button(this);
+        test.setText("Test the connection");
+        test.setOnClickListener(v -> {
+            save();
+            RelaySender.ping(this);
+            statusView.postDelayed(this::refreshStatus, 1500);
+        });
+        root.addView(test);
+
         statusView = new TextView(this);
         statusView.setTextSize(16);
         statusView.setPadding(0, pad, 0, 0);

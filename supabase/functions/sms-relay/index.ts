@@ -32,6 +32,7 @@
 
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
 import { parseMtnSms } from '../_shared/mtn-sms.ts'
+import { verifyRelayRequest } from '../_shared/relay-auth.ts'
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -42,29 +43,6 @@ const cors = {
 const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, 'content-type': 'application/json' } })
 
-/** How far a signed timestamp may drift. Enough for a slow phone, not a replay. */
-const MAX_SKEW_MS = 5 * 60 * 1000
-
-/** Compare two strings without leaking where they differ, through timing. */
-function timingSafeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false
-  let diff = 0
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
-  return diff === 0
-}
-
-async function hmac(secret: string, payload: string): Promise<string> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  )
-  const sig = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload))
-  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, '0')).join('')
-}
-
 /** Trim a message for the audit column. Long enough for a real SMS, bounded. */
 const clamp = (s: string, n = 1000) => (s.length > n ? s.slice(0, n) : s)
 
@@ -72,33 +50,27 @@ Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cors })
   if (req.method !== 'POST') return json({ error: 'method not allowed' }, 405)
 
-  const secret = Deno.env.get('SMS_RELAY_SECRET')
-  if (!secret) {
-    // Refusing loudly is right: without the secret there is no way to tell the
-    // shop's phone from anyone else, and silently accepting would be worse.
-    console.error('sms-relay: SMS_RELAY_SECRET is not set')
-    return json({ error: 'relay is not configured' }, 503)
-  }
-
   const raw = await req.text()
 
-  const rel_id = req.headers.get('x-relay-id') ?? ''
-  const stamp = req.headers.get('x-relay-timestamp') ?? ''
-  const signature = req.headers.get('x-relay-signature') ?? ''
+  /*
+   * Everything about "is this the shop's phone" is in the shared module, so it can
+   * be tested without a deployment. The hint is returned to the caller because a
+   * 401 on a phone in a shop has to say what to fix.
+   */
+  const verdict = await verifyRelayRequest({
+    secret: Deno.env.get('SMS_RELAY_SECRET') ?? null,
+    relayId: req.headers.get('x-relay-id'),
+    timestamp: req.headers.get('x-relay-timestamp'),
+    signature: req.headers.get('x-relay-signature'),
+    body: raw,
+  })
 
-  if (!rel_id || !stamp || !signature) {
-    return json({ error: 'missing relay headers' }, 401)
+  if (!verdict.ok) {
+    if (verdict.status === 503) console.error('sms-relay: SMS_RELAY_SECRET is not set')
+    return json({ error: verdict.error, hint: verdict.hint }, verdict.status)
   }
 
-  const ts = Number(stamp)
-  if (!Number.isFinite(ts) || Math.abs(Date.now() - ts) > MAX_SKEW_MS) {
-    return json({ error: 'stale or invalid timestamp' }, 401)
-  }
-
-  const expected = await hmac(secret, `${rel_id}.${stamp}.${raw}`)
-  if (!timingSafeEqual(expected, signature.toLowerCase())) {
-    return json({ error: 'bad signature' }, 401)
-  }
+  const rel_id = verdict.relayId
 
   let body: { message?: string; sender?: string; received_at?: string }
   try {
@@ -108,6 +80,27 @@ Deno.serve(async (req) => {
   }
 
   const text = typeof body.message === 'string' ? body.message.trim() : ''
+
+  /*
+   * THE DRY RUN.
+   *
+   * The first thing this phone ever sends should not be a real payment. If the
+   * signature is wrong, the app cannot tell that apart from "the secret is wrong"
+   * until a player is waiting for money that will not arrive.
+   *
+   * So a request with this exact message parses what it is given and records
+   * NOTHING. It exercises every step that could be wrong — headers, secret,
+   * clock, JSON, parsing — and stops before the database. If the app shows a
+   * parse result, the whole chain works and the next real message will credit.
+   */
+  if (text === '__ping__') {
+    return json({
+      status: 'pong',
+      reason: 'signature, clock and parsing all work; nothing was recorded',
+      relay_id: rel_id,
+    })
+  }
+
   if (!text) return json({ error: 'no message text' }, 400)
 
   const admin = createClient(

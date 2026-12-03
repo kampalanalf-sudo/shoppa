@@ -45,6 +45,20 @@ Setup: complete
 Sent 0, failed 0
 ```
 
+5. Press **Test the connection**.
+
+   It sends a special message that the server answers without recording
+   anything or moving money. You want:
+
+   ```
+   Sent 1, failed 0
+   Sent
+   {"status":"pong","reason":"signature, clock and parsing all work; nothing was recorded"}
+   ```
+
+   That one press proves the secret, the clock, the network and the JSON all work.
+   **Do not skip it** — the alternative is finding out with a real player's money.
+
 Leave the phone switched on and plugged in, in the drawer by the till.
 
 ## Checking it is working
