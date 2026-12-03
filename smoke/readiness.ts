@@ -315,9 +315,16 @@ const relayWorkflow = read('.github/workflows/android-relay.yml')
   .split('\n').filter((l) => !l.trim().startsWith('#')).join('\n')
 check('the relay APK publishes to its own link, not the player download',
   /relay-latest/.test(relayWorkflow) && !/android-latest/.test(relayWorkflow))
-check('the relay signs with the same canonical string the edge function checks',
-  read('supabase/functions/sms-relay/index.ts').includes('`${rel_id}.${stamp}.${raw}`') &&
-  read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java').includes('relayId + "." + stamp + "." + payload'))
+/*
+ * The signing string has to be identical on both sides or every message is
+ * refused, and the failure looks like "the relay is broken". All three places
+ * must agree: the Java app, the shared verifier, and the test that pins it.
+ */
+check('the Java app and the verifier build the same canonical string',
+  /relayId \+ "\." \+ stamp \+ "\." \+ payload/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')) &&
+  /\$\{relayId\}\.\$\{timestamp\}\.\$\{opts\.body\}/.test(read('supabase/functions/_shared/relay-auth.ts')))
+check('and a test pins that string, so a change on one side fails loudly',
+  /relayId\.timestamp\.body/.test(read('supabase/test/relay_auth.test.mjs')))
 
 /*
  * The messaging framework the owner asked for: a broadcast to everyone that shows
@@ -346,6 +353,25 @@ check('an operator can broadcast to everyone and to one player',
   /p_audience not in \('all','user'\)/.test(sql38) &&
   // ...and the composer offers exactly those two.
   /useState<'all' \| 'user'>/.test(read('src/pages/AdminMessages.tsx')))
+
+/*
+ * The relay auth check used to live inside the edge function, where nothing could
+ * run it. It now has its own module and its own suite, and the phone has a way to
+ * test itself without a payment.
+ */
+check('relay verification is a testable module, not inline in the function',
+  /export async function verifyRelayRequest/.test(read('supabase/functions/_shared/relay-auth.ts')) &&
+  /verifyRelayRequest/.test(read('supabase/functions/sms-relay/index.ts')))
+check('the relay auth suite exists and covers the clock window',
+  /MAX_SKEW_MS/.test(read('supabase/test/relay_auth.test.mjs')))
+check('a failure tells the operator what to fix, not just that it failed',
+  /hint/.test(read('supabase/functions/_shared/relay-auth.ts')) &&
+  /clock/i.test(read('supabase/functions/_shared/relay-auth.ts')))
+check('the phone can prove itself before a payment moves money',
+  /__ping__/.test(read('supabase/functions/sms-relay/index.ts')) &&
+  /ping/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')))
+check('the ping records nothing',
+  /__ping__[\s\S]{0,400}nothing was recorded/.test(read('supabase/functions/sms-relay/index.ts')))
 
 check('a name alone is never enough to credit',
   /matched by name only — a name is not proof/.test(sql38))

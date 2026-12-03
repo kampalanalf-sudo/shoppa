@@ -45,6 +45,18 @@ final class RelaySender {
 
     private RelaySender() {}
 
+    /**
+     * Prove the whole chain works without a real payment.
+     *
+     * Sends the literal string `__ping__`, which the server answers with `pong`
+     * after checking the signature, the clock and the JSON, and records nothing.
+     * This is how the phone in the shop gets tested before a player's money is
+     * involved — and how a future failure is diagnosed without guessing.
+     */
+    static void ping(Context ctx) {
+        send(ctx, "__ping__", "", System.currentTimeMillis());
+    }
+
     static void send(Context ctx, String text, String from, long smsTimestamp) {
         SharedPreferences prefs = RelayStore.prefs(ctx);
 
