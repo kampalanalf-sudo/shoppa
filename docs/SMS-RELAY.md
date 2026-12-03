@@ -100,3 +100,46 @@ nothing. Forty in a row means it is broken.
 Generate a new one (`openssl rand -hex 32`), set it in Supabase, and paste it into
 the phone. While the two disagree every message is refused, and nothing is lost:
 refusals are not recorded as payments, and the texts stay on the phone.
+
+## The first test on a real handset
+
+Do this once, on the phone that will live by the till, before any player pays in.
+Each step says what to look at, so a failure points at the broken part.
+
+**1. The app installs and opens.** Grant the SMS permission when asked. The
+status line must read `SMS access: granted`.
+
+**2. Press Test the connection.** This is the whole point of the dry run: it
+proves the secret, the clock, the network, the JSON and the parser together and
+records nothing.
+
+- `Sent 1, failed 0` with `{"status":"pong", …}` — **the chain works.** Stop here
+  and go to step 4.
+- `bad signature` — the secret on the phone differs from `SMS_RELAY_SECRET`.
+  Repaste it; do not regenerate it.
+- `stale or invalid timestamp` — the phone's clock is wrong. The reply names the
+  number of seconds and the direction. Set **automatic time** and retry. A phone
+  bought with a drifting clock fails here and nowhere else, which is why this
+  step exists.
+- No reply at all — the phone has no data. The relay needs a working SIM with
+  data, not the merchant SIM's voice-only plan.
+
+**3. Turn the phone's wifi off and repeat step 2.** It must still say `pong`.
+A phone that only works on the shop's wifi stops relaying the moment the wifi
+drops, and nobody notices until a player is waiting.
+
+**4. Pay UGX 100 into the till yourself.** Wait for MTN's text. Within seconds the
+status line shows `Sent 1` more than before, and the reply names the parsed
+amount and `matched_on: name`.
+
+**5. Expect the payment to be `pending`, not credited.** This is correct and not a
+bug. MTN's merchant-till text carries the payer's *name* and no number, and a
+name is not proof — anyone can register a wallet under any name. So the phone
+parses it, files it with the name attached, and an admin confirms in one click
+at **Admin → SMS deposits**, where the player is already prefilled.
+
+That is the whole design in one sentence: **the phone is proof that money
+arrived; the name is a lead to who sent it, and a human closes the gap.**
+
+**6. Check the audit trail.** Admin → SMS deposits shows the row with the raw text
+exactly as MTN sent it, beside what was concluded from it.
