@@ -32,7 +32,7 @@ function AssetBadge({ id, size = 34 }: { id: AssetId; size?: number }) {
 }
 
 export function ProxiCash({ onBack }: Props) {
-  const { balance, exchanges, recordExchange, settleExchange, toast } = useStore()
+  const { balance, exchanges, recordExchange, toast } = useStore()
 
   const [direction, setDirection] = useState<'in' | 'out'>('out')
   const [asset, setAsset] = useState<AssetId>('USDT')
@@ -81,13 +81,29 @@ export function ProxiCash({ onBack }: Props) {
           <span className="grid h-9 w-9 place-items-center rounded-lg bg-gradient-to-br from-[#26a17b] to-[#0f6b4f] text-[13px] font-black text-white">P</span>
           <div>
             <h1 className="text-[15px] font-bold leading-tight text-white sm:text-[17px]">ProxiCash</h1>
-            <p className="text-[10.5px] text-slate-500">Crypto → Mobile Money · Uganda</p>
+            <p className="text-[10.5px] text-slate-500">Crypto → Mobile Money · Uganda · not live</p>
           </div>
         </div>
         <div className="ml-auto flex items-center gap-1.5">
-          <span className="chip"><IconShield size={11} className="text-emerald-400" /> Instant payout</span>
+          <span className="chip"><IconShield size={11} className="text-slate-400" /> Preview</span>
           <span className="chip hidden sm:inline-flex"><IconBolt size={11} className="text-gold" /> ~2 min</span>
         </div>
+      </div>
+
+      {/*
+        This screen has no server side: orders are recorded in the browser and
+        nothing is paid out. Saying so is not a disclaimer, it is the difference
+        between a player waiting for a payout and a player knowing to ask an
+        agent. It used to look complete because Confirm credited the balance —
+        which is exactly the thing that was removed.
+      */}
+      <div className="mb-3 rounded-xl border border-amber-400/30 bg-amber-400/[0.07] px-3 py-2.5">
+        <p className="text-[11.5px] font-bold text-amber-200">This desk is not live yet</p>
+        <p className="mt-0.5 text-[11px] leading-relaxed text-amber-200/80">
+          Orders placed here are not sent anywhere and no money moves. To exchange
+          crypto for mobile money today, talk to the agent at the till. A balance is
+          only credited by a deposit the server has confirmed.
+        </p>
       </div>
 
       {/* balance strip */}
@@ -211,11 +227,11 @@ export function ProxiCash({ onBack }: Props) {
               onClick={submit}
               className="btn-primary mt-3 w-full !py-3"
             >
-              {direction === 'in' ? 'Fund in UGX' : `Send & receive UGX ${money(q.net)}`}
+              {direction === 'in' ? 'Record a top-up request' : `Record a payout request`}
               <IconArrowUpRight size={15} />
             </button>
             <p className="mt-2 text-center text-[10px] text-slate-600">
-              Cashout via ProxiCash · rates are reference rates · 25+
+              Rates are reference rates · nothing is transferred on this screen · 25+
             </p>
           </div>
 
@@ -292,15 +308,13 @@ export function ProxiCash({ onBack }: Props) {
                   }`}>
                     {STATUS_LABEL[o.status]}
                   </span>
-                  {o.status !== 'paid' && (
-                    <button
-                      type="button"
-                      onClick={() => settleExchange(o.id)}
-                      className="btn-ghost !px-2.5 !py-1 !text-[10.5px]"
-                    >
-                      <IconCheck size={11} /> Confirm
-                    </button>
-                  )}
+                  {/*
+                    No Confirm button. It used to credit the local balance from
+                    this screen, which meant a player could pay themselves: create
+                    any order, press Confirm, and the app added the amount. The
+                    status here reflects what the exchange desk recorded, and money
+                    only moves when the server says it did.
+                  */}
                 </div>
               ))}
             </div>

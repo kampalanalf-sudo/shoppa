@@ -286,7 +286,6 @@ type Ctx = Persisted & {
   /** ProxiCash crypto -> mobile money orders */
   exchanges: ExchangeOrder[]
   recordExchange: (order: ExchangeOrder) => void
-  settleExchange: (id: string) => void
 }
 
 const StoreCtx = createContext<Ctx | null>(null)
@@ -906,21 +905,27 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [toast],
   )
 
-  const settleExchange = useCallback(
-    (id: string) => {
-      setState((s) => {
-        const order = s.exchanges.find((e) => e.id === id)
-        if (!order || order.status === 'paid') return s
-        const exchanges = s.exchanges.map((e) => (e.id === id ? { ...e, status: 'paid' as const } : e))
-        // External crypto converts into shillings. There is no coin to send out
-        // any more, so this is one-directional.
-        const delta = Math.round(order.net)
-        return { ...s, exchanges, balance: Math.max(0, Math.round(s.balance + delta)) }
-      })
-      toast({ kind: 'success', title: 'Paid to mobile money', body: 'Funds sent to the wallet.' })
-    },
-    [toast],
-  )
+  /**
+   * THERE IS NO client-side settlement. This is deliberate, and it is a fix.
+   *
+   * `settleExchange` used to add an exchange order's `net` to the local balance
+   * from a Confirm button on the player's own screen. Anyone could create an order
+   * for any amount and press Confirm to credit themselves:
+   *
+   *   - no money had been received — the "crypto" was never checked by anyone
+   *   - nothing reached the server, so there is no order, no ledger row, and no
+   *     record that money was invented
+   *   - the deposit gate that blocks withdrawals had nothing to see
+   *
+   * The server does refuse to stake a balance it cannot see, and a cashout is
+   * capped by wallets.balance_px, so this was not a way to take cash out of the
+   * float. But it defeated the deposit rule, showed a player a balance that was
+   * not real, and let them play games whose results settle against the server.
+   *
+   * An exchange needs a rate, a counterparty, and a payment that actually landed.
+   * Until this feature has a server side that verifies the incoming transfer, the
+   * screen must not be able to move a balance at all.
+   */
 
   /**
    * Switch between real money and free play.
@@ -1007,8 +1012,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       lossFlash,
       flashLoss,
       recordExchange,
-      settleExchange,
-      // The games read these, never `balance` directly, so a free-play round
+        // The games read these, never `balance` directly, so a free-play round
       // physically cannot spend real money.
       playBalance: state.mode === 'free' ? state.free.credits : state.balance,
       // Credit on screen that the platform has not recorded. Surfaced so the
@@ -1024,7 +1028,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [
       state, hydrated, walletOpen, historyOpen, fairOpen, toasts, toast, dismissToast, placeBet, settleBet,
       refundBet, nextFloats, rotateSeed, updateClientSeed, toggleSound, toggleBalanceHidden,
-      setUsername, resetAccount, winFlash, lossFlash, flashLoss, recordExchange, settleExchange,
+      setUsername, resetAccount, winFlash, lossFlash, flashLoss, recordExchange,
       setMode, switchToFreePlay, refillFreePlay,
     ],
   )
