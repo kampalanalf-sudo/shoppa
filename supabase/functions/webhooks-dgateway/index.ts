@@ -172,6 +172,8 @@ async function settleTopUp(
   // to credit. This is the check that stops a forged-but-correctly-signed 1 UGX
   // payment resolving a 50,000 UGX order.
   if (Math.abs(tx.amount - order.amount) > 0.01) {
+    // Belt and braces: apply_store_topup_by_user refuses this too, on its own
+    // arguments, so a mistake here cannot become a credit there.
     console.error(
       'dgateway webhook: amount mismatch',
       reference, 'ordered', order.amount, 'settled', tx.amount,
@@ -203,31 +205,68 @@ async function settleTopUp(
   // operator's cost, not the player's. Crediting net would shortchange every
   // deposit by 8%; crediting anything from the webhook body would be creditable
   // by whoever can sign a request.
-  const { data, error } = await db.rpc('apply_store_topup', {
+  /*
+   * Credit by EXPLICIT USER, not by email.
+   *
+   * This called `apply_store_topup` on the belief — written in a comment here —
+   * that it could credit "by the user id already on the order". It cannot: that
+   * function has no user parameter and resolves the wallet only by matching
+   * `p_buyer_email` against auth.users. With a null email it parked the row as
+   * `no_checkout_email` and returned `{credited: false}` — and this handler then
+   * marked the order completed anyway.
+   *
+   * That is the worst failure this file can have: the money leaves the phone, the
+   * order says settled, and the player's balance never moves. Nothing on screen
+   * would have said so. `apply_store_topup_by_user` takes the user the order names,
+   * re-checks the amount against the order's, and is idempotent by reference.
+   */
+  const { data, error } = await db.rpc('apply_store_topup_by_user', {
     p_reference: reference,
-    p_status: 'completed',
-    p_amount: order.amount,
+    p_user: order.user_id,
+    // What the provider says settled, and what our own order says was asked for.
+    // The database refuses the credit if they differ, so this guard does not
+    // depend on this file being correct.
+    p_amount: tx.amount,
+    p_expected_amount: order.amount,
     p_currency: order.currency,
-    p_quantity: 1,
-    p_product_id: null,
-    p_product_slug: 'wallet-topup',
-    p_store_slug: 'topup',
-    // No email: this rail credits by the user id already on the order, which is
-    // stronger evidence than an email match. Passing '' would make
-    // apply_store_topup park the payment as unmatched, which is correct for a
-    // storefront sale and wrong here.
-    p_buyer_name: null,
-    p_buyer_email: null,
-    p_buyer_phone: order.phone,
     p_provider: 'dgateway',
     p_provider_ref: tx.reference,
-    p_failure: null,
+    p_buyer_phone: order.phone,
   })
 
   if (error) {
     // 502 so DGateway retries: the money is real and the credit failed.
     console.error('dgateway webhook: credit failed', reference, error.message)
     return json({ error: 'could not credit the wallet' }, 502)
+  }
+
+  /*
+   * The function's answer decides. A `credited: false` from a database that ran
+   * fine is a REFUSAL — unknown user, mismatched amount, missing wallet — and
+   * marking the order completed over it is exactly the bug this rewrite exists to
+   * fix. A replay is the one `false` that is a success.
+   */
+  const result = (data ?? {}) as { credited?: boolean; replay?: boolean; reason?: string }
+
+  if (result.replay) {
+    await db.from('payment_orders').update({ status: 'completed' }).eq('reference', reference)
+    return json({ ok: true, status: 'completed', duplicate: true })
+  }
+
+  if (!result.credited) {
+    console.error(
+      'dgateway webhook: REFUSED to credit', reference,
+      'reason', result.reason, 'order', order.order_id, 'user', order.user_id,
+    )
+    // Not 502: retrying an amount mismatch or a missing wallet will not fix it,
+    // and a retry loop would hide the problem in a log nobody reads twice. The
+    // order stays unsettled so it appears on the recovery screen instead.
+    return json({
+      ok: false,
+      error: 'credit refused',
+      reason: result.reason,
+      reference,
+    }, 200)
   }
 
   await db.from('payment_orders')

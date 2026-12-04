@@ -624,6 +624,47 @@ check('the cashout page no longer asks for phone verification',
     !/import\.meta\.env|VITE_DGATEWAY/i.test(dgw))
 }
 
+// ------------------------------- the credit path names a user, explicitly ----
+/*
+ * The bug this guards against: the webhook credited through `apply_store_topup`,
+ * which has NO user parameter and resolves the wallet only by matching an email.
+ * With a null email it returned {credited:false} and the handler marked the order
+ * completed anyway. Money in, balance unmoved, nothing on screen.
+ */
+{
+  const dgw = read('supabase/functions/webhooks-dgateway/index.ts')
+  check('the top-up credit names the user the order belongs to',
+    /apply_store_topup_by_user/.test(dgw) && /p_user: order\.user_id/.test(dgw))
+  check('it does not fall back to the email-matching function',
+    !/rpc\('apply_store_topup'/.test(dgw))
+  check('it sends the order amount for the database to check',
+    /p_expected_amount: order\.amount/.test(dgw))
+  // The refusal is the point: a false `credited` must not become a completed order.
+  check('a refused credit is not reported as completed',
+    /if \(!result\.credited\)/.test(dgw))
+  check('and the order is not marked completed on a refusal',
+    /ok: false,[\s\S]{0,80}credit refused/.test(dgw))
+}
+
+// ------------------------------- one currency, no peg, no factor ------------
+/*
+ * Every historical money bug in this project came from a multiplier. The peg moved
+ * from 10 to 100 PX per UGX and one function kept multiplying by 10, shorting every
+ * top-up. PX is now gone and a balance is simply shillings.
+ */
+{
+  const sql = read('supabase/migrations/0039_dgateway_credit_by_user.sql')
+    .split('\n').map((l) => l.replace(/--.*$/, '')).join('\n')
+  check('the credit adds the amount, it does not scale it',
+    /v_after := v_after \+ p_amount;/.test(sql))
+  check('and the ledger delta is the amount itself',
+    /delta_px, balance_after, ref, meta\)\s*\n\s*values \(p_user, 'adjustment', p_amount/.test(sql))
+  check('no PX factor survives anywhere in the credit path',
+    !/p_amount \* \d/.test(sql) && !/\* 10\b/.test(sql))
+  check('the currency rule is stated where the money moves',
+    /ONE currency/.test(read('supabase/migrations/0039_dgateway_credit_by_user.sql')))
+}
+
 // ------------------------------- the health screen can see a payout failure --
 // The wallet probe exists so an operator does not have to find out from a player.
 {
