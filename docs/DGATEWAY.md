@@ -240,6 +240,77 @@ Verified against the live database in a transaction that raises and rolls back:
 5,000 refused with no row written; unknown user refused with reason `no_user`.
 Residue: zero rows, balance unmoved.
 
+## The claim rail — when the money moves but no webhook ever arrives
+
+The store link (`https://dgatewayadmin.desispay.com/store/pay/floatbet-deposit-d049`)
+is a **hosted checkout page**. We make no API call to create that payment, so:
+
+- there is **no reference we choose**, and
+- DGateway sends us **no webhook** for it.
+
+The API rail cannot be reused here, and no event will ever arrive to tell us what
+happened. So the payment is **pulled**, not pushed, and the player is the one who
+knows it exists — they come back with the reference printed on their receipt.
+
+That makes the reference **untrusted input** from an unauthenticated endpoint
+(`GET /api/store/status/:reference`). The claim is therefore staged in the
+database, with the comparison happening where the browser cannot reach it:
+
+| Step | Who can call it | What it does |
+| --- | --- | --- |
+| `store_claim_open` | `authenticated` | Records what the player says they are paying, **before** the provider is asked. Re-opening the same reference is idempotent and allowed **only while pending**, so a figure cannot be raised after a cheap payment settles. |
+| `store_claim_settle` | **`service_role` only** | Receives what the *provider* says settled. Refuses unless it is exactly the order's amount **and** currency. A refusal is recorded, and a refused claim is not creditable. |
+| `claim_store_topup_verified` | `authenticated` | Checks the claim is the caller's and verified, then delegates the credit to `apply_store_topup_by_user` — the **same** primitive the webhook uses. |
+
+The credit therefore goes to the **order's owner, by user id, at the order's
+amount, exactly once**. A hostile caller's worst case is crediting themselves:
+they cannot credit another account, cannot inflate an amount, and cannot reuse a
+reference.
+
+### Why the amount is written first
+
+If the amount were taken from the request *after* the provider answered, a player
+could pay 1,000 and then name 100,000. Writing it first, and freezing it the
+moment the claim leaves `pending`, means the figure the database compares against
+is the figure the player agreed to before any money moved.
+
+### The three refusals that matter
+
+1. **Unknown reference** — the provider has no such payment. Not a deposit.
+2. **Amount mismatch** — a real, completed payment of the *wrong size* is not a
+   deposit for this order. Credited nothing; support resolves it with the reference.
+3. **Currency mismatch** — the same number in another currency is not shillings.
+   This was missing until migration 0047 and is defence in depth, not a live hole:
+   the product is invoiced in UGX.
+
+### Cost of this rail
+
+The store product is a **payment link: 10% commission**, against **8%** on the API
+rail. The claim rail costs ~2% more per shilling deposited. That is the price of a
+rail that works while `CONNECTION_FEE_UNPAID` (402) blocks `collect`.
+
+### Configuration, not a constant
+
+The link lives in `gaming_settings.deposit_link_url` and reaches the screen through
+`merchant_pay_details()`. It is deliberately **not** hardcoded: an operator must be
+able to retire a link without a release, and the Deposit page says "No payment link
+is configured yet" rather than rendering a dead button. Same rule as the merchant
+code.
+
+### Status of the proof
+
+The refusals and the happy path are proven **against the live database**, in
+transactions that roll back:
+
+- a foreign currency is refused and left uncreditable;
+- a refused claim cannot be re-settled into a credit;
+- 5,000 paid credits **exactly +5,000** (not +50,000);
+- a replay credits nothing.
+
+What is **not** proven is a real DGateway store payment end to end: that needs a
+paid `dgw_test_*` or live reference. Until one exists, treat the rail as correct
+in code and unexercised in production.
+
 ## What was removed
 
 - `functions/webhooks-zengapay`, `functions/webhooks-zengapay-store` — replaced by

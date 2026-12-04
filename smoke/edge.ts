@@ -271,6 +271,203 @@ ok('status: pollAfterMs is 10s', first.pollAfterMs === 10_000)
 const fresh = await (await pay(new Request('https://x/functions/v1/pay?op=status&reference=dgw_c1&fresh=1', { headers: auth }))).json() as any
 ok('status: fresh=1 bypasses the cache', fresh.cached === false && statusHits === 2)
 
+// ----------------------------------------------------- pay: store claim -----
+/*
+ * THE CLAIM RAIL IS THE ONE THE PLAYER CAN DRIVE THEMSELVES.
+ *
+ * A store checkout is a hosted page we never called an API for, so DGateway sends
+ * no webhook and the money is claimed by pasting the receipt reference. That makes
+ * the reference UNTRUSTED INPUT and the provider's status page the only source of
+ * truth. These checks pin the four things that must never happen:
+ *
+ *   1. a reference the provider does not know is not a deposit;
+ *   2. a payment still pending credits nothing;
+ *   3. a COMPLETED payment of the wrong size credits nothing;
+ *   4. a completed, correctly-sized payment is credited once, and a replay
+ *      credits nothing more.
+ *
+ * The amount comparison itself lives in `store_claim_settle` (SQL) and is proven
+ * against the live database; what is proven here is that the handler asks the
+ * provider, forwards the settled figure rather than the caller's, and refuses to
+ * carry on when the database refuses.
+ */
+
+const claimHeaders = { Authorization: 'Bearer good-token', 'Content-Type': 'application/json' }
+
+/** Stub the caller lookup, the claim RPCs, and the public store status endpoint. */
+function storeClaimUpstream(opts: {
+  status?: number
+  payload?: unknown
+  settle?: (body: any) => unknown
+}) {
+  upstream((u, init) => {
+    if (u.includes('/auth/v1/user')) return jsonRes({ id: 'user-1' })
+    if (u.includes('/rpc/store_claim_open')) return jsonRes({ ok: true }, 200)
+    if (u.includes('/rpc/store_claim_settle')) {
+      return jsonRes(opts.settle ? opts.settle(JSON.parse(init.body)) : { ok: true, status: 'verified' }, 200)
+    }
+    if (u.includes('/rpc/claim_store_topup_verified')) {
+      return jsonRes({ credited: true, replay: false, balance: 5000 }, 200)
+    }
+    if (u.includes('/api/store/status/')) {
+      if (opts.status === 404) {
+        return jsonRes({ error: { code: 'NOT_FOUND', message: 'Transaction not found' } }, 404)
+      }
+      return jsonRes({ data: opts.payload }, opts.status ?? 200)
+    }
+    return null
+  })
+}
+
+const postClaim = (payload: Record<string, unknown>) =>
+  pay(new Request('https://x/functions/v1/pay?op=claim-store', {
+    method: 'POST', headers: claimHeaders, body: JSON.stringify(payload),
+  }))
+
+// The mapping must exist or the browser button 404s.
+ok('apiUrl maps the store claim', apiUrl('/api/claim-store').endsWith('/functions/v1/pay?op=claim-store'))
+
+// --- the reference is untrusted: it is asked about, never trusted ----------
+storeClaimUpstream({ status: 404 })
+res = await postClaim({ reference: 'dgw_made_up', amount: 5000 })
+body = await res.json()
+ok('claim: an unknown reference is refused, not credited',
+  res.status === 404 && body.code === 'UNKNOWN_REFERENCE', JSON.stringify(body))
+ok('claim: an unknown reference never reaches the credit RPC',
+  !calls.some((c) => c.url.includes('claim_store_topup_verified')))
+
+// --- pending credits nothing ---------------------------------------------
+storeClaimUpstream({ payload: { reference: 'dgw_p1', status: 'pending', amount: 5000, currency: 'UGX' } })
+res = await postClaim({ reference: 'dgw_p1', amount: 5000 })
+body = await res.json()
+ok('claim: a pending payment credits nothing', res.status === 200 && body.status === 'pending', JSON.stringify(body))
+ok('claim: a pending payment never reaches the credit RPC',
+  !calls.some((c) => c.url.includes('claim_store_topup_verified')))
+
+// --- failed records the refusal ------------------------------------------
+storeClaimUpstream({ payload: { reference: 'dgw_f1', status: 'failed', amount: 5000, currency: 'UGX', failure_reason: 'Insufficient funds' } })
+res = await postClaim({ reference: 'dgw_f1', amount: 5000 })
+body = await res.json()
+ok('claim: a failed payment is refused with the provider reason',
+  res.status === 409 && body.code === 'PAYMENT_FAILED' && /Insufficient funds/.test(body.error), JSON.stringify(body))
+
+// --- THE ONE THAT MATTERS: completed, but the wrong size ----------------
+// The handler must forward the PROVIDER's figure to the database, not the
+// caller's. If it forwarded `amount` from the request, a player could pay 1,000
+// and ask for 100,000 and the SQL guard would happily agree with them.
+let settleSent: any = null
+storeClaimUpstream({
+  payload: { reference: 'dgw_small', status: 'completed', amount: 1000, currency: 'UGX', provider: 'iotec' },
+  settle: (b) => {
+    settleSent = b
+    return { ok: false, status: 'refused', reason: 'amount_mismatch', expected: 100000, settled: 1000 }
+  },
+})
+res = await postClaim({ reference: 'dgw_small', amount: 100000 })
+body = await res.json()
+ok('claim: forwards the PROVIDER amount to settle, not the caller amount',
+  settleSent?.p_paid_amount === 1000, JSON.stringify(settleSent))
+ok('claim: a completed payment of the wrong size credits nothing',
+  res.status === 409 && body.code === 'AMOUNT_MISMATCH', JSON.stringify(body))
+ok('claim: the mismatch names both figures so the player can act',
+  body.paid === 1000 && body.expected === 100000, JSON.stringify(body))
+ok('claim: a refused amount never reaches the credit RPC',
+  !calls.some((c) => c.url.includes('claim_store_topup_verified')))
+
+// --- currency is compared too, one dimension over ------------------------
+storeClaimUpstream({
+  payload: { reference: 'dgw_usd', status: 'completed', amount: 5000, currency: 'USD', provider: 'stripe' },
+  settle: () => ({ ok: false, status: 'refused', reason: 'currency_mismatch', expected_currency: 'UGX', settled_currency: 'USD' }),
+})
+res = await postClaim({ reference: 'dgw_usd', amount: 5000 })
+body = await res.json()
+ok('claim: a same-number payment in another currency credits nothing',
+  res.status === 409 && body.code === 'CURRENCY_MISMATCH', JSON.stringify(body))
+ok('claim: a currency refusal never reaches the credit RPC',
+  !calls.some((c) => c.url.includes('claim_store_topup_verified')))
+
+// --- the happy path ------------------------------------------------------
+storeClaimUpstream({ payload: { reference: 'dgw_ok', status: 'completed', amount: 5000, currency: 'UGX', provider: 'iotec' } })
+res = await postClaim({ reference: 'dgw_ok', amount: 5000 })
+body = await res.json()
+ok('claim: a completed payment of the right size is credited',
+  res.status === 200 && body.ok === true && body.credited === true, JSON.stringify(body))
+ok('claim: the credit goes through claim_store_topup_verified',
+  calls.some((c) => c.url.includes('rpc/claim_store_topup_verified')))
+// The credit RPC is called as the CALLER: a service-role call has no `sub`, so
+// auth.uid() is null inside it and the credit raises 'not signed in'. That was a
+// real bug in the old claim route.
+const creditCall = calls.find((c) => c.url.includes('rpc/claim_store_topup_verified'))!
+// supabase-js passes a Headers instance, which JSON.stringify renders as {}.
+const creditAuth = new Headers(creditCall.init.headers).get('authorization') || ''
+ok('claim: the credit RPC is called with the player token, not the service key',
+  creditAuth.includes('good-token') && !creditAuth.includes('service-key'), creditAuth)
+
+// --- replay ---------------------------------------------------------------
+storeClaimUpstream({
+  payload: { reference: 'dgw_ok', status: 'completed', amount: 5000, currency: 'UGX', provider: 'iotec' },
+  settle: () => ({ ok: true, replay: true, status: 'claimed' }),
+})
+upstream((u, init) => {
+  if (u.includes('/auth/v1/user')) return jsonRes({ id: 'user-1' })
+  if (u.includes('/rpc/store_claim_open')) return jsonRes({ ok: true }, 200)
+  if (u.includes('/rpc/store_claim_settle')) return jsonRes({ ok: true, replay: true, status: 'claimed' }, 200)
+  if (u.includes('/rpc/claim_store_topup_verified')) return jsonRes({ credited: false, replay: true, balance: 5000 }, 200)
+  if (u.includes('/api/store/status/')) {
+    return jsonRes({ data: { reference: 'dgw_ok', status: 'completed', amount: 5000, currency: 'UGX' } })
+  }
+  return null
+})
+res = await postClaim({ reference: 'dgw_ok', amount: 5000 })
+body = await res.json()
+ok('claim: a replay reports nothing new credited',
+  res.status === 200 && body.replay === true && body.credited === false, JSON.stringify(body))
+
+// --- the amount is written BEFORE the provider is asked ------------------
+// Otherwise a player could pay one figure, then name another before we record it.
+{
+  const order: string[] = []
+  upstream((u, init) => {
+    if (u.includes('/auth/v1/user')) return jsonRes({ id: 'user-1' })
+    if (u.includes('/rpc/')) { order.push(u.split('/rpc/')[1]); return jsonRes({ ok: true, status: 'verified', credited: true }, 200) }
+    if (u.includes('/api/store/status/')) { order.push('provider'); return jsonRes({ data: { reference: 'dgw_ord', status: 'pending', amount: 5000, currency: 'UGX' } }) }
+    return null
+  })
+  await postClaim({ reference: 'dgw_ord', amount: 5000 })
+  ok('claim: the order amount is recorded before the provider is asked',
+    order[0] === 'store_claim_open' && order[1] === 'provider', order.join(' -> '))
+}
+
+// --- bounds, checked before anything is recorded ------------------------
+for (const [label, amount] of [
+  ['below the 500 UGX floor', 499],
+  ['above the 5,000,000 UGX ceiling', 5_000_001],
+  ['not a whole number', 500.5],
+] as const) {
+  upstream((u) => (u.includes('/auth/v1/user') ? jsonRes({ id: 'user-1' }) : null))
+  const r = await postClaim({ reference: 'dgw_bounds', amount })
+  ok(`claim: rejects an amount ${label} (${r.status})`, r.status === 400)
+  ok(`claim: and ${label} records nothing`, !calls.some((c) => c.url.includes('/rpc/')))
+}
+
+// An empty reference is not a lookup.
+upstream((u) => (u.includes('/auth/v1/user') ? jsonRes({ id: 'user-1' }) : null))
+res = await postClaim({ reference: '   ', amount: 5000 })
+ok('claim: an empty reference is refused before any lookup', res.status === 400)
+ok('claim: and an empty reference reaches no provider', !calls.some((c) => c.url.includes('/api/store/status/')))
+
+// --- the store link is configuration, never a constant ------------------
+// A baked-in link the operator cannot retire is the same mistake as a baked-in
+// merchant code. The screen reads it from settings and says so when it is empty.
+const depositSrc = readFileSync(join(process.cwd(), 'src/pages/Deposit.tsx'), 'utf8')
+const claimSrc = readFileSync(join(process.cwd(), 'src/components/StoreClaim.tsx'), 'utf8')
+ok('store tab: the link comes from settings, not a hardcoded URL',
+  /deposit_link_url/.test(depositSrc) && !/desispay\.com\/store\/pay/.test(depositSrc))
+ok('store claim: the component does not hardcode the store URL either',
+  !/desispay\.com\/store\/pay/.test(claimSrc))
+ok('store tab: an unset link says so instead of rendering a dead button',
+  /No payment link is configured yet/.test(depositSrc))
+
 // --------------------------------------------------------- admin gate ------
 
 upstream((u) => {

@@ -55,6 +55,10 @@ export const ROUTES: Record<string, string> = {
   '/api/health': 'pay?op=health',
   '/api/session': 'pay?op=session',
   '/api/topup/claim': 'pay?op=claim',
+  // A payment made through the DGateway STORE link. Separate from the claim above:
+  // that one credits a row the provider's webhook already created, this one asks
+  // the provider what settled and binds it to the order.
+  '/api/claim-store': 'pay?op=claim-store',
   '/api/admin/health': 'admin-ops?op=health',
   '/api/admin/cashouts': 'admin-ops?op=cashouts',
   '/api/admin/audit': 'admin-ops?op=audit',
