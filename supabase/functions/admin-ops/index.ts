@@ -23,6 +23,7 @@
 // The parked-payment operations moved in from their own endpoint because they
 // share that gate exactly and they are the other place that moves money.
 import { CORS, json, readEnv } from '../_shared/http.ts'
+import { parseMtnSms } from '../_shared/mtn-sms.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4'
 import { hasFixedEgress,
   GatewayError, disbursePayment, normalizePhone, assertLiveSafety, paymentReadiness,
@@ -428,6 +429,8 @@ type ActionBody = {
   depositCode?: string
   /** merchant deposits: what the admin actually read off the statement, in UGX */
   amountUgx?: number
+  /** sms recovery: the old message, copied from the merchant SIM's inbox */
+  text?: string
 }
 
 async function actions(req: Request, admin: string): Promise<Response> {
@@ -695,6 +698,87 @@ async function actions(req: Request, admin: string): Promise<Response> {
         return json({ ok: true, message: result })
       }
 
+      /*
+       * Recover a payment that predates the relay.
+       *
+       * The message is inserted FIRST, as `pending`, with the raw text — so the
+       * record exists even if the credit below fails, and so the unique index on
+       * mtn_reference rejects a second attempt at the same transaction id. Then
+       * release_sms_payment does the crediting, which is the same function the
+       * live queue uses: one code path to audit, not two.
+       *
+       * Order matters. Crediting and inserting afterwards would leave a window
+       * where the money is in a wallet and the evidence is not.
+       */
+      case 'recover_sms': {
+        const text = (body.text || '').trim()
+        if (!text) return json({ error: 'paste the message first' }, 400)
+        const playerId = typeof body.userId === 'string' ? body.userId.trim() : ''
+        if (!UUID.test(playerId)) return json({ error: 'choose the player this belongs to' }, 400)
+
+        const note = (body.reason || '').trim()
+        if (note.length < 8) {
+          return json({
+            error: 'give a reason of at least 8 characters — for example where the payment was found',
+          }, 400)
+        }
+
+        const { data: settings } = await db
+          .from('gaming_settings')
+          .select('merchant_pay_code, sms_deposit_enabled')
+          .maybeSingle()
+
+        const parsed = parseMtnSms(text, settings?.merchant_pay_code ?? undefined)
+
+        // Refuse to invent an amount. A statement line the parser cannot read is a
+        // line a person should read, not a guess with a wallet behind it.
+        if (!parsed.amountUgx || parsed.amountUgx <= 0) {
+          return json({
+            error: parsed.problem
+              ? `the parser cannot read this message: ${parsed.problem}`
+              : 'no amount could be read from that message',
+          }, 400)
+        }
+
+        const { data: inserted, error: insertError } = await db
+          .from('sms_payments')
+          .insert({
+            mtn_reference: parsed.reference,
+            payer_phone: parsed.payerPhone,
+            payer_name: parsed.payerName,
+            amount_ugx: parsed.amountUgx,
+            status: 'pending',
+            reason: `recovered by an admin from an older message: ${note}`,
+            raw: text,
+            relay_id: 'admin-recovery',
+            user_id: playerId,
+            proposed_user_id: playerId,
+          })
+          .select('id')
+          .single()
+
+        if (insertError) {
+          // 23505 is the unique index: this transaction id is already on record.
+          if (/duplicate key|23505/i.test(insertError.message)) {
+            return json({ error: 'that transaction id has already been recorded' }, 409)
+          }
+          throw new Error(insertError.message)
+        }
+
+        try {
+          const result = await runRpc('release_sms_payment', {
+            p_id: inserted.id, p_admin: admin, p_user: playerId, p_note: note,
+          })
+          return json({ ok: true, payment: result })
+        } catch (e) {
+          // The row stays, as pending, with the admin's reason on it — so the
+          // payment is in the queue to retry rather than lost.
+          return json({
+            error: `recorded, but not credited: ${(e as Error).message}. It is in the queue.`,
+          }, 409)
+        }
+      }
+
       case 'reverse_deposit': {
         const code = typeof body.depositCode === 'string' ? body.depositCode.trim().toUpperCase() : ''
         if (!/^[A-Z0-9]{8}$/.test(code)) return json({ error: 'invalid deposit reference' }, 400)
@@ -941,6 +1025,64 @@ async function smsQueue(url: URL): Promise<Response> {
   return json({ rows: data ?? [], recent: recent ?? [], settings: settings ?? null })
 }
 
+/**
+ * Read one old message, without recording anything.
+ *
+ * The relay only ever sees messages from the moment it is installed. Every payment
+ * made before that lives in the merchant SIM's own history, and recovering one
+ * means a person pasting it here first: does the parser find the amount, the name
+ * and the transaction id? A wrong answer here costs nothing. Crediting the wrong
+ * answer costs money, so the read comes first and the decision second.
+ *
+ * `claimable` is a pre-check, not a decision. The unique index on mtn_reference is
+ * the real defence against double-crediting; this exists so the screen can say
+ * "already recovered" before anyone types a player id.
+ */
+async function smsPreview(url: URL, bodyText: string): Promise<Response> {
+  const db = svc()
+  const text = (bodyText || '').trim()
+  if (!text) return json({ error: 'paste the message first' }, 400)
+  if (text.length > 4000) return json({ error: 'that is too long to be one SMS' }, 400)
+
+  const { data: settings } = await db
+    .from('gaming_settings')
+    .select('merchant_pay_code')
+    .maybeSingle()
+
+  const parsed = parseMtnSms(text, settings?.merchant_pay_code ?? undefined)
+
+  let claimable: 'yes' | 'already' | 'unknown' = 'unknown'
+  let existing: { status: string; username: string | null } | null = null
+
+  if (parsed.reference) {
+    const { data: row } = await db
+      .from('sms_payments')
+      .select('status,username:user_id(username)')
+      .eq('mtn_reference', parsed.reference)
+      .neq('status', 'rejected')
+      .maybeSingle()
+    if (row) {
+      claimable = 'already'
+      existing = { status: row.status, username: (row as any).username?.username ?? null }
+    } else {
+      claimable = 'yes'
+    }
+  }
+
+  return json({
+    parsed: {
+      amount_ugx: parsed.amountUgx,
+      payer_name: parsed.payerName,
+      payer_phone: parsed.payerPhone,
+      reference: parsed.reference,
+      problem: parsed.problem,
+      evidence: parsed.evidence,
+    },
+    claimable,
+    existing,
+  })
+}
+
 async function messageLog(url: URL): Promise<Response> {
   const limit = Math.min(Math.max(Number(url.searchParams.get('limit')) || 100, 1), 500)
   const { data, error } = await svc().rpc('message_log', { p_limit: limit })
@@ -1104,6 +1246,10 @@ Deno.serve(async (req) => {
     }
 
     if (req.method === 'POST') {
+      if (op === 'sms_preview') {
+        const body = (await req.json().catch(() => null)) as { text?: string } | null
+        return await smsPreview(url, body?.text ?? '')
+      }
       if (op === 'actions') return await actions(req, gate.admin.id)
       if (op === 'parked') return await parkedAction(req, gate.admin)
       return json({ error: 'method not allowed' }, 405)

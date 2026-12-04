@@ -421,6 +421,34 @@ check('every edge function imports the client the same way',
     return specs.size === 1 && [...specs][0].startsWith('npm:@supabase/supabase-js@')
   })())
 
+/*
+ * Recovering an old payment is the one place money moves because a person typed
+ * it. The order is the safety: the row with the raw text is inserted BEFORE the
+ * credit, so the unique index can refuse a second attempt at the same
+ * transaction id — and a failed credit leaves the evidence in the queue.
+ */
+check('a recovery records the evidence before it moves money',
+  (() => {
+    // Scoped to the recovery block: release_sms_payment appears earlier in this
+    // file for the live queue, so a whole-file index comparison is meaningless.
+    const src = read('supabase/functions/admin-ops/index.ts')
+    const start = src.indexOf("case 'recover_sms'")
+    if (start < 0) return false
+    const block = src.slice(start, src.indexOf("case 'reverse_deposit'", start))
+    const insertAt = block.indexOf("from('sms_payments')")
+    const creditAt = block.indexOf("runRpc('release_sms_payment'")
+    return insertAt > 0 && creditAt > 0 && insertAt < creditAt
+  })())
+check('a recovery refuses to invent an amount',
+  /if \(!parsed\.amountUgx \|\| parsed\.amountUgx <= 0\)/.test(read('supabase/functions/admin-ops/index.ts')))
+check('a recovery needs a reason long enough to be evidence',
+  /note\.length < 8/.test(read('supabase/functions/admin-ops/index.ts')))
+check('the recovery screen reads before it credits',
+  /Read the message/.test(read('src/pages/AdminSms.tsx')) &&
+  /claimable === 'yes'/.test(read('src/pages/AdminSms.tsx')))
+check('a duplicate transaction id is reported as a conflict, not a crash',
+  /23505/.test(read('supabase/functions/admin-ops/index.ts')))
+
 check('the app shows which build is installed',
   /BuildConfig\.BUILD_STAMP/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelayActivity.java')) &&
   /FB_BUILD_STAMP/.test(read('.github/workflows/android-relay.yml')))

@@ -63,6 +63,7 @@ export const ROUTES: Record<string, string> = {
   '/api/admin/parked': 'admin-ops?op=parked',
   '/api/admin/deposits': 'admin-ops?op=deposits',
   '/api/admin/sms': 'admin-ops?op=sms',
+  '/api/admin/sms-preview': 'admin-ops?op=sms_preview',
   '/api/admin/messages': 'admin-ops?op=messages',
   '/api/admin/actions': 'admin-ops?op=actions',
   '/api/support/agents': 'support?op=agents',
