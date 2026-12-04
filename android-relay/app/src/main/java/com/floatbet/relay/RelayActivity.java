@@ -64,9 +64,20 @@ public class RelayActivity extends Activity {
 
         SharedPreferences p = RelayStore.prefs(this);
 
+        /*
+         * Prefilled with the real URL, not a placeholder.
+         *
+         * A hint is invisible the moment the field has focus, and an endpoint that
+         * is one character wrong answers 404 from Supabase's gateway — which looks
+         * like "the function does not exist" rather than "the URL is wrong". The
+         * most common way to get there is a phone's keyboard autocorrecting a
+         * domain, so the value is here to be READ and checked, not retyped.
+         */
+        String savedEndpoint = p.getString(RelayStore.KEY_ENDPOINT, "").trim();
         endpointField = field(root, "Relay endpoint",
-                "https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/sms-relay",
-                p.getString(RelayStore.KEY_ENDPOINT, ""), InputType.TYPE_TEXT_VARIATION_URI);
+                RelayStore.DEFAULT_ENDPOINT,
+                savedEndpoint.isEmpty() ? RelayStore.DEFAULT_ENDPOINT : savedEndpoint,
+                InputType.TYPE_TEXT_VARIATION_URI | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
 
         relayIdField = field(root, "Phone name",
                 "merchant-phone",
@@ -74,7 +85,8 @@ public class RelayActivity extends Activity {
 
         secretField = field(root, "Relay secret",
                 "the SMS_RELAY_SECRET value",
-                p.getString(RelayStore.KEY_SECRET, ""), InputType.TYPE_CLASS_TEXT);
+                p.getString(RelayStore.KEY_SECRET, ""),
+                InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
 
         Button save = new Button(this);
         save.setText("Save");
@@ -144,7 +156,8 @@ public class RelayActivity extends Activity {
 
     private void save() {
         RelayStore.prefs(this).edit()
-                .putString(RelayStore.KEY_ENDPOINT, endpointField.getText().toString().trim())
+                .putString(RelayStore.KEY_ENDPOINT,
+                        RelayStore.normaliseEndpoint(endpointField.getText().toString()))
                 .putString(RelayStore.KEY_RELAY_ID, relayIdField.getText().toString().trim())
                 .putString(RelayStore.KEY_SECRET, secretField.getText().toString().trim())
                 .apply();

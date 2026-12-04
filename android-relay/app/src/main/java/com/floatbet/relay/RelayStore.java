@@ -34,9 +34,42 @@ final class RelayStore {
     static final String KEY_COUNT_OK   = "count_ok";
     static final String KEY_COUNT_FAIL = "count_fail";
 
+    /**
+     * The one address that works.
+     *
+     * Kept here, in one place, because it is typed by hand on a phone: a single
+     * wrong character answers 404 from Supabase's gateway, and that 404 says
+     * `code: not found`, which reads like the function was deleted.
+     */
+    static final String DEFAULT_ENDPOINT =
+            "https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/sms-relay";
+
     private static final String FILE = "relay";
 
     private RelayStore() {}
+
+    /**
+     * Repair the endpoint as it is most likely to be typed or pasted.
+     *
+     * None of these are hypothetical: a phone keyboard capitalises the first
+     * letter, a paste from a chat app arrives without a scheme, a URL copied out
+     * of a browser window carries a trailing slash, and a trailing space is
+     * invisible in a text field. Each one produces the same 404 and no clue.
+     *
+     * Deliberately does NOT repair the domain itself. If it is wrong it is wrong,
+     * and guessing which character was mistyped would send signed requests to a
+     * domain nobody chose.
+     */
+    static String normaliseEndpoint(String raw) {
+        String v = raw == null ? "" : raw.trim();
+        v = v.replace("\u2018", "").replace("\u2019", "")
+             .replace("\u201c", "").replace("\u201d", "")
+             .replace("\u200b", "").replace("\u00a0", "").trim();
+        if (v.isEmpty()) return "";
+        if (!v.contains("://")) v = "https://" + v;
+        while (v.endsWith("/")) v = v.substring(0, v.length() - 1);
+        return v;
+    }
 
     static SharedPreferences prefs(Context ctx) {
         return ctx.getApplicationContext().getSharedPreferences(FILE, Context.MODE_PRIVATE);

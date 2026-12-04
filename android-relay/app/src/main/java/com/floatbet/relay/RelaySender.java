@@ -60,7 +60,10 @@ final class RelaySender {
     static void send(Context ctx, String text, String from, long smsTimestamp) {
         SharedPreferences prefs = RelayStore.prefs(ctx);
 
-        String endpoint = prefs.getString(RelayStore.KEY_ENDPOINT, "").trim();
+        // Repaired on use, not only on save: a value saved by an older build never
+        // passes through save() again, and that is exactly the phone you upgrade.
+        String endpoint = RelayStore.normaliseEndpoint(
+                prefs.getString(RelayStore.KEY_ENDPOINT, ""));
         String secret = prefs.getString(RelayStore.KEY_SECRET, "");
         String relayId = prefs.getString(RelayStore.KEY_RELAY_ID, "").trim();
 
@@ -130,13 +133,38 @@ final class RelaySender {
                  * to see it and fix the configuration. Both are recorded either way —
                  * a silent failure here is a player whose deposit never appears.
                  */
-                RelayStore.record(ctx, "Rejected (" + code + ")", response, false);
+                RelayStore.record(ctx, "Rejected (" + code + ")",
+                        explain(code, endpoint, response), false);
             }
         } catch (Exception e) {
             Log.w(TAG, "send failed", e);
             RelayStore.record(ctx, "Not sent", String.valueOf(e.getMessage()), false);
         } finally {
             if (conn != null) conn.disconnect();
+        }
+    }
+
+    /**
+     * Turn a bare status code into the sentence that tells someone what to do.
+     *
+     * A 404 from Supabase's gateway says only `{"code":"not found"}`. On a phone in
+     * a shop that is unreadable: it does not say whether the function is gone, the
+     * path is wrong, or the domain is mistyped. It is almost always the URL, and
+     * almost always one character, so the URL is printed back for comparison.
+     */
+    private static String explain(int code, String endpoint, String response) {
+        switch (code) {
+            case 404:
+                return "No function at this address. The URL is wrong, not the secret.\n"
+                        + "Sent to: " + endpoint + "\n"
+                        + "Expected exactly: " + RelayStore.DEFAULT_ENDPOINT + "\n"
+                        + "Correct the URL and press Save, then Test the connection again.";
+            case 401:
+                return "The secret was refused.\n" + response;
+            case 400:
+                return "The server could not read the request.\n" + response;
+            default:
+                return response;
         }
     }
 

@@ -121,6 +121,13 @@ records nothing.
   number of seconds and the direction. Set **automatic time** and retry. A phone
   bought with a drifting clock fails here and nowhere else, which is why this
   step exists.
+- `Rejected (404)` / `{"code":"not found"}` — **the URL is wrong, not the secret.**
+  Supabase answered, so the network is fine; no function lives at that path. The
+  reply now prints the address it sent to beside the one that works; compare them
+  a character at a time. The usual causes are a mistyped project ref, a trailing
+  slash, or a keyboard capitalising `https`. The field is prefilled with the right
+  value, so the safest fix is to clear it and let it be filled again rather than
+  to retype the domain.
 - No reply at all — the phone has no data. The relay needs a working SIM with
   data, not the merchant SIM's voice-only plan.
 
