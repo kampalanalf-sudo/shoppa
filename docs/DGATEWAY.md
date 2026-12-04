@@ -125,6 +125,54 @@ Two more that are not bugs but decide correctness:
 
 ---
 
+## The credit path — the bug that nearly shipped
+
+Worth recording in full, because it is the second time this project has had a
+crediting path whose failure mode was silence.
+
+The handler originally called `apply_store_topup`, believing — as a comment in the
+handler claimed — that it could credit "by the user id already on the order". **It
+has no user parameter.** It resolves the wallet only by matching `p_buyer_email`
+against `auth.users`. We passed a null email, so it parked every row as
+`no_checkout_email` and returned `{credited: false}`.
+
+The handler then marked the order `completed` anyway.
+
+Every deposit would have: left the phone, been marked settled in our records, and
+credited nothing. Nothing on screen would have said so.
+
+**The wire test passed.** Its Supabase stub returned `credited: true`
+unconditionally — a stub that always says yes tests nothing.
+
+### What the database enforces now (migration 0039)
+
+`apply_store_topup_by_user(reference, user, settled_amount, expected_amount, …)`
+
+| Guard | Why |
+|---|---|
+| `p_user` is explicit | no inference, no email to match. The order already names who paid. |
+| `settled ≠ expected` ⇒ refuse | checked on the function's own arguments, so it does not depend on the handler being right. A genuinely-signed 1 UGX payment cannot buy a 50,000 UGX top-up. |
+| refusals are data, not exceptions | an exception becomes a 502, and a 502 makes DGateway retry forever — wrong for an amount mismatch or a deleted account. |
+| idempotent twice | the status write, and a unique ledger ref. A lost status write cannot become a double credit. |
+
+The handler reads the answer. `credited: false` leaves the order unsettled so it
+appears on the recovery screen, and the reason is logged.
+
+### Two things the live database taught me
+
+1. **`p_amount * 10` was wrong.** I wrote it still believing in the old 10 PX =
+   1 UGX peg. **PX is gone** — `balance_px` is whole shillings, 1:1
+   (`src/lib/currency.ts`). That would have *over*-credited every deposit tenfold:
+   deposit 1,000, withdraw 10,000. Every historical money bug here came from a
+   multiplier; there is none in this path and there must never be.
+2. **`store_topups.matched_by` allows only `auto|claim|admin`.**
+   `'provider_webhook'` would have thrown `23514` on the first real deposit.
+
+Verified against the live database in a transaction that raises and rolls back:
++5,000 credited exactly once; replay credited nothing; settled 1 against ordered
+5,000 refused with no row written; unknown user refused with reason `no_user`.
+Residue: zero rows, balance unmoved.
+
 ## What was removed
 
 - `functions/webhooks-zengapay`, `functions/webhooks-zengapay-store` — replaced by
