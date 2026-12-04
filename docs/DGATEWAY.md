@@ -311,6 +311,25 @@ What is **not** proven is a real DGateway store payment end to end: that needs a
 paid `dgw_test_*` or live reference. Until one exists, treat the rail as correct
 in code and unexercised in production.
 
+## The API rail is off the screen until the fee is paid
+
+`collect` answers **402 `CONNECTION_FEE_UNPAID`** on this account, so the Instant
+tab is **removed from the Deposit page entirely** — not hidden behind a flag, not
+shown as "temporarily unavailable". A tab that fails on the first tap is worse than
+a tab that is not there.
+
+The rail is **not deleted**. `DGatewayTopUp`, `collect`, the webhook and the credit
+path all remain in the codebase; restoring the tab is one entry in the tab strip.
+`smoke/edge.ts` asserts both halves of that: that the screen does not offer it, and
+that the capability still exists.
+
+What players see now: **Card / link** (the claim rail, and the default), **Pay
+<network> code**, **Float Me**. The claim rail is unaffected because it makes no API
+call — it is verified by reference, not by a collect.
+
+When the fee is settled, restore the tab and prove a real collect end to end before
+telling anyone the prompt rail works.
+
 ## What was removed
 
 - `functions/webhooks-zengapay`, `functions/webhooks-zengapay-store` — replaced by
