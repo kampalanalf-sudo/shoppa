@@ -39,6 +39,8 @@ type Seen = { method: string; path: string; headers: Record<string, string>; bod
 let settledAmount = 10000
 /** The order's own status; a retried delivery must see `completed` and stop. */
 let orderStatus = 'pending'
+/** What the database's crediting function answers. */
+let rpcAnswer: Record<string, unknown> = { ok: true, credited: true, px: 10000 }
 const seen: Seen[] = []
 const log = (s: string) => console.log(s)
 
@@ -129,8 +131,14 @@ globalThis.fetch = (async (input: any, init: any) => {
   if (url.includes('/rest/v1/rpc/')) {
     const name = url.split('/rpc/')[1].split('?')[0]
     lastRpc = { name, body: String(init?.body ?? '') }
-    // apply_store_topup returns a JSON object describing the credit.
-    return new Response(JSON.stringify({ ok: true, credited: true, px: 100000 }), {
+    /*
+     * HONEST STUB. This used to return `credited: true` unconditionally, which is
+     * why an earlier version of this suite passed while the handler was calling a
+     * function that could not credit at all. A stub that always says yes tests
+     * nothing: `rpcAnswer` is what the real database would say, and each test sets
+     * it.
+     */
+    return new Response(JSON.stringify(rpcAnswer), {
       status: 200, headers: { 'Content-Type': 'application/json' },
     })
   }
@@ -240,15 +248,51 @@ const genuine = await hook(new Request('https://x/functions/v1/webhooks-dgateway
 const genuineBody = await genuine.json() as any
 log(`  →  ${JSON.stringify(genuineBody)}`)
 ok('a correctly signed webhook is accepted', genuine.status === 200, String(genuine.status))
-ok('it credits through the existing apply_store_topup path', lastRpc?.name === 'apply_store_topup', String(lastRpc?.name))
+ok('it credits by explicit user, not by an email that may not exist',
+  lastRpc?.name === 'apply_store_topup_by_user', String(lastRpc?.name))
 
 // The amount credited is the ORDER's, never the net — DGateway's 8% is the
 // operator's cost, not the player's.
 if (lastRpc) {
   const args = JSON.parse(lastRpc.body)
-  ok('the credited amount is the gross the player paid, not the net', args.p_amount === 10000, String(args.p_amount))
+  ok('the credited amount is the gross the player paid, not the net',
+    args.p_amount === 10000, String(args.p_amount))
+  // The database refuses the credit unless these agree, so the handler must send
+  // both the settled amount and the order's.
+  ok('it sends the order amount for the database to check against',
+    args.p_expected_amount === 10000, String(args.p_expected_amount))
+  ok('it names the user the order belongs to, without inferring one',
+    typeof args.p_user === 'string' && args.p_user.length > 0, String(args.p_user))
   ok('it is tagged as a DGateway payment', args.p_provider === 'dgateway', String(args.p_provider))
 }
+
+// ---- 4b. the database refuses the credit: the handler must NOT claim success --
+/*
+ * This is the bug this suite was blind to. `apply_store_topup` could not credit by
+ * user at all — it returned {credited:false} for every DGateway deposit — and the
+ * handler answered 200 and marked the order completed anyway. Money in, balance
+ * unmoved, order marked settled, nothing on screen.
+ */
+log('')
+log('=== 4b. the database refuses to credit ===')
+orderStatus = 'pending'
+settledAmount = 10000
+rpcAnswer = { ok: false, credited: false, reason: 'no_user' }
+lastRpc = null
+const refused = await hook(new Request('https://x/functions/v1/webhooks-dgateway', {
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', 'X-DGateway-Signature': sig },
+  body,
+}))
+const refusedJson = await refused.json() as any
+log(`  →  ${JSON.stringify(refusedJson)}`)
+ok('a refused credit is not reported as completed',
+  refusedJson.status !== 'completed', JSON.stringify(refusedJson))
+ok('and it says why, so the log explains itself',
+  refusedJson.reason === 'no_user', String(refusedJson.reason))
+ok('and the order is left unsettled, so it shows on the recovery screen',
+  refusedJson.reference === 'dgw_wire_0001', String(refusedJson.reference))
+rpcAnswer = { ok: true, credited: true, px: 10000 }
 
 // ---- 5. an amount mismatch must not credit --------------------------------
 log('')
