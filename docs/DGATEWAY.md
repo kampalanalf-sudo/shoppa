@@ -125,6 +125,73 @@ Two more that are not bugs but decide correctness:
 
 ---
 
+## What the live account actually said
+
+Recorded because none of it is in `llms.txt`, and each one cost a round trip.
+
+| Probe | Answer | Meaning |
+|---|---|---|
+| `GET /api/provider-health` | 200, MTN **up**, Airtel **up** | the rail itself is healthy |
+| `GET /v1/wallets` | 200, `relworx` UGX **440** | the wallet is nearly empty |
+| `GET /v1/payments/banks` | 200, 26 banks | bank payouts would work once funded |
+| `POST /v1/payments/collect` | **402 `CONNECTION_FEE_UNPAID`** | the account is not activated |
+
+### `CONNECTION_FEE_UNPAID` (402)
+
+> "Live transactions are blocked until the platform connection fee is paid. You can
+> still test the integration with a `dgw_test_*` API key — the connection fee only
+> applies to live (real-money) calls."
+
+A one-time **UGX 150,000** activation. Until it is paid, a valid `dgw_live_*` key
+still cannot collect. This is *not* an auth failure — the key is fine — so it must
+not be reported to a player as "payment failed"; nothing was attempted.
+
+### `API_KEY_EXPIRED` (401)
+
+Seen on a key that had been issued and then superseded. Worth knowing because it
+looks exactly like a wrong key. Read endpoints (`/v1/wallets`,
+`/v1/payments/banks`) distinguish the two: they answer 200 with a good key and 401
+with an expired one.
+
+### The wallet is per-provider, and empty is not zero-usage
+
+`/v1/wallets` returns one row per provider. An absent provider means no wallet
+there, not a zero balance. Disbursements draw from the wallet of the provider
+selected in `railFor()`, which for UGX is **iotec** — so a `relworx` balance of
+UGX 440 funds nothing. Top up the provider that actually pays out before promising
+withdrawals.
+
+### Webhook URL: ours, per request
+
+The console's app-level Webhook URL must be
+`https://<project-ref>.supabase.co/functions/v1/webhooks-dgateway`. A URL pointing
+at any *other* Supabase project is a hard stop: the money events would arrive
+somewhere this codebase does not control, and every one would be acked by a
+stranger. The functions send `callback_url` per request as well, but the console
+value should still be ours.
+
+## Verifying the webhook without DGateway sending anything
+
+`pg_net` can post a correctly signed delivery from the database, which is where the
+real ones would land:
+
+```sql
+with b as (select '{"event":"transaction.completed","data":{"reference":"dgw_probe","status":"completed","amount":500,"currency":"UGX"},"timestamp":"..."}'::jsonb as j)
+select net.http_post(
+  url := 'https://<project-ref>.supabase.co/functions/v1/webhooks-dgateway',
+  headers := jsonb_build_object(
+    'Content-Type','application/json',
+    -- Sign THE TEXT YOU SEND. jsonb reorders keys, so signing the pre-normalised
+    -- string and sending ::jsonb produces a different body and a correct 401.
+    'X-DGateway-Signature', encode(hmac(j::text, '<webhook secret>', 'sha256'), 'hex')),
+  body := j
+) from b;
+select status_code, content from net._http_response order by id desc limit 1;
+```
+
+Expected: **200** `{"ok":true,"ignored":"unknown reference"}` for an unknown
+reference, and **401** for a forged signature. Both were observed on this project.
+
 ## The credit path — the bug that nearly shipped
 
 Worth recording in full, because it is the second time this project has had a
