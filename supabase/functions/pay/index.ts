@@ -43,12 +43,29 @@ const env = (key: string) => readEnv(key)
  *
  * The old Zengapay guard blocked every charge unless a proxy URL was set, which
  * is why payouts were refused for weeks. DGateway decides mode from the key
- * prefix, so the only thing worth asserting is that a key exists at all — and a
- * test key is allowed to charge, on purpose, against DGateway's sandbox.
+ * prefix, so there is no "mode" switch to leave in the wrong position — a test
+ * key is allowed to charge, on purpose, against DGateway's sandbox.
+ *
+ * But a KEY ALONE IS NOT ENOUGH, and this used to check for nothing else.
+ *
+ * A key with no `DGATEWAY_WEBHOOK_SECRET` is the half-configured state that takes
+ * money and keeps none of it: the charge goes through, the delivery arrives, every
+ * signature fails, and the player's balance never moves. Nobody finds out except
+ * the player, days later.
+ *
+ * So this asks `paymentReadiness()` — the same helper the health screen reads —
+ * rather than testing for one variable. The screen and the payment path cannot
+ * then disagree about whether the rail works, which is the bug that put eight
+ * green rows above a site refusing every deposit.
  */
 function requireKey(): void {
-  if (!env('DGATEWAY_API_KEY')) {
-    throw new DgwError('DGateway is not configured', 'NOT_CONFIGURED', 503)
+  const readiness = paymentReadiness()
+  if (!readiness.ready) {
+    throw new DgwError(
+      readiness.blockers.join(' ') || 'DGateway is not configured',
+      'NOT_CONFIGURED',
+      503,
+    )
   }
 }
 

@@ -204,6 +204,32 @@ for (const [label, amount, want] of [
 // With no API key at all, collect must refuse before any upstream call. DGateway
 // decides test-vs-live from the key prefix, so a missing key is the only
 // configuration that can silently take money it cannot verify.
+/*
+ * A KEY WITHOUT A WEBHOOK SECRET MUST NOT CHARGE.
+ *
+ * This is the state this project was actually in for a few minutes: the API key
+ * was set and the webhook secret was not. `requireKey()` used to test only for a
+ * key, so collect would have started taking real money while every delivery 401'd
+ * — charges that can never be verified, and balances that never move.
+ */
+{
+  const savedSecret = ENV.DGATEWAY_WEBHOOK_SECRET
+  delete ENV.DGATEWAY_WEBHOOK_SECRET
+  upstream((u) => (u.includes('/auth/v1/user') ? jsonRes({ id: 'user-1' }) : null))
+  const before = calls.length
+  res = await pay(new Request('https://x/functions/v1/pay?op=collect', {
+    method: 'POST', headers: auth, body: JSON.stringify({ amount: 5000, phone: '0771234567' }),
+  }))
+  body = await res.json()
+  ok('a key with no webhook secret refuses to charge',
+    res.status === 503 && body.code === 'NOT_CONFIGURED', JSON.stringify(body))
+  ok('and it names the missing secret, not just "not configured"',
+    /DGATEWAY_WEBHOOK_SECRET/.test(String(body.error)))
+  ok('and no charge reached the provider',
+    !calls.slice(before).some((c) => c.url.includes('/v1/payments/')))
+  ENV.DGATEWAY_WEBHOOK_SECRET = savedSecret
+}
+
 const savedKey = ENV.DGATEWAY_API_KEY
 delete ENV.DGATEWAY_API_KEY
 upstream((u) => (u.includes('/auth/v1/user') ? jsonRes({ id: 'user-1' }) : null))
