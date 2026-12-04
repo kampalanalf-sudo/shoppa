@@ -370,6 +370,22 @@ check('a failure tells the operator what to fix, not just that it failed',
 check('the phone can prove itself before a payment moves money',
   /__ping__/.test(read('supabase/functions/sms-relay/index.ts')) &&
   /ping/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')))
+/*
+ * The endpoint is typed once, by hand, on a phone, and a single wrong character
+ * answers 404 `code: not found` — which reads like the function was deleted rather
+ * than like the URL is wrong. So it lives in exactly one place and the project ref
+ * is asserted here: a typo in Java is invisible until a real phone fails.
+ */
+check('the relay endpoint is defined once, with the right project ref',
+  (read('android-relay/app/src/main/java/com/floatbet/relay/RelayStore.java')
+     .match(/dtroufrfavmjldtlprpn/g) ?? []).length === 1 &&
+  !read('android-relay/app/src/main/java/com/floatbet/relay/RelayActivity.java')
+     .includes('dtroufrfavmjldtlprpn'))
+check('a pasted endpoint is repaired rather than silently 404ing',
+  /normaliseEndpoint/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelayStore.java')) &&
+  /normaliseEndpoint/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')))
+check('a 404 tells the operator the URL is wrong, not the secret',
+  /case 404:/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')))
 check('the ping records nothing',
   /__ping__[\s\S]{0,400}nothing was recorded/.test(read('supabase/functions/sms-relay/index.ts')))
 
