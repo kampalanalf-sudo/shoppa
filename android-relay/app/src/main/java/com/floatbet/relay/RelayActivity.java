@@ -109,8 +109,17 @@ public class RelayActivity extends Activity {
         test.setText("Test the connection");
         test.setOnClickListener(v -> {
             save();
+            /*
+             * Say it is working on it, then poll until the answer lands.
+             *
+             * The send now happens on a background thread, so a fixed delay is a
+             * guess: a slow network made the screen show "Sent 0" for a send that
+             * had actually succeeded, which reads as a failure. Watching the
+             * counters until they change is the only honest answer.
+             */
+            detailView.setText("Sending a test message…");
+            watchForResult(baseline(), 0);
             RelaySender.ping(this);
-            statusView.postDelayed(this::refreshStatus, 1500);
         });
         root.addView(test);
 
@@ -171,6 +180,29 @@ public class RelayActivity extends Activity {
                     Manifest.permission.READ_SMS
             }, 1001);
         }
+    }
+
+    /**
+     * Poll the counters until the attempt lands, then stop.
+     *
+     * Bounded on purpose: roughly 25 seconds, a little longer than the network
+     * timeout, so a phone with no signal ends with a definite "it did not work"
+     * rather than a screen that says "sending" forever.
+     */
+    private int baseline() {
+        SharedPreferences p = RelayStore.prefs(this);
+        return p.getInt(RelayStore.KEY_COUNT_OK, 0) + p.getInt(RelayStore.KEY_COUNT_FAIL, 0);
+    }
+
+    private void watchForResult(int before, int attempt) {
+        if (attempt >= 25 || isFinishing()) return;
+        // Wait for the count to CHANGE, not to be non-zero. This phone already has
+        // failures on it; "non-zero" would match instantly and show the old one.
+        if (baseline() > before) {
+            refreshStatus();
+            return;
+        }
+        statusView.postDelayed(() -> watchForResult(before, attempt + 1), 1000);
     }
 
     private void refreshStatus() {

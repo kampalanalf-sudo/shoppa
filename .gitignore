@@ -41,4 +41,11 @@ smoke/dist-groq
 payment-wire.txt
 currency-preview.html
 smoke/dist-shots
-smoke/dist-modespitch/out/.crop-*.png
+smoke/dist-modes
+
+# Scratch crops produced while laying out brochure pages.
+pitch/out/scratch/
+pitch/out/.crop-hero-493x175.png
+pitch/out/.crop-hero-493x232.png
+pitch/out/.crop-sports-hero-493x56.png
+pitch/out/.crop-sports-hero-493x73.png

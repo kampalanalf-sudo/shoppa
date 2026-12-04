@@ -73,7 +73,8 @@ server's own words:
 | `unparsed` | the message could not be read. It is stored with its raw text for an admin. |
 | `rejected (401)` | the secret is wrong, or the phone's clock is more than five minutes out. |
 | `rejected (503)` | the relay is not configured on the server. |
-| `Not sent` | no internet on the phone. |
+| `Not sent` | the request never left the phone. The line under it now names why: no network, a timeout, or a fault in the app. |
+| `Rejected (404)` | the endpoint URL is wrong — see the 404 entry below. |
 
 **`Sent N, failed N` is the one to glance at.** A few failures over weeks are
 nothing. Forty in a row means it is broken.
@@ -128,6 +129,10 @@ records nothing.
   slash, or a keyboard capitalising `https`. The field is prefilled with the right
   value, so the safest fix is to clear it and let it be filled again rather than
   to retype the domain.
+- `Not sent` / `null` — an app bug that is now fixed: the request was being
+  attempted on the thread that draws the screen, which Android forbids, and the
+  exception it throws carries no message. In any build after this one the screen
+  names the cause instead of printing `null`.
 - No reply at all — the phone has no data. The relay needs a working SIM with
   data, not the merchant SIM's voice-only plan.
 
