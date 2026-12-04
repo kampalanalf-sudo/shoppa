@@ -30,7 +30,7 @@
 // replayed request that gets past the signature window still cannot credit twice.
 // Both exist because either one alone is a single point of failure.
 
-import { createClient } from 'https://esm.sh/@supabase/supabase-js@2'
+import { createClient } from 'npm:@supabase/supabase-js@2.45.4'
 import { parseMtnSms } from '../_shared/mtn-sms.ts'
 import { verifyRelayRequest } from '../_shared/relay-auth.ts'
 
