@@ -30,6 +30,19 @@ type Recent = {
   user_id: string | null
 }
 
+type Preview = {
+  parsed: {
+    amount_ugx: number | null
+    payer_name: string | null
+    payer_phone: string | null
+    reference: string | null
+    problem: string | null
+    evidence: string[]
+  }
+  claimable: 'yes' | 'already' | 'unknown'
+  existing: { status: string; username: string | null } | null
+}
+
 type Settings = {
   sms_deposit_enabled: boolean
   sms_auto_credit: boolean
@@ -71,6 +84,20 @@ export function AdminSms({ onHome }: { onHome: () => void }) {
   const [busy, setBusy] = useState(false)
 
   const [openId, setOpenId] = useState<string | null>(null)
+
+  /*
+   * Recovery of payments that predate the relay.
+   *
+   * Three states, in order, and they are deliberately separate: paste → read →
+   * credit. The read costs nothing and shows what the parser found; the credit
+   * moves money. Merging them into one button would mean the first time anyone
+   * sees the parser's opinion is after the balance has changed.
+   */
+  const [oldText, setOldText] = useState('')
+  const [preview, setPreview] = useState<Preview | null>(null)
+  const [recoverNote, setRecoverNote] = useState('')
+  const [recoverBusy, setRecoverBusy] = useState(false)
+  const [recoverMsg, setRecoverMsg] = useState<string | null>(null)
   const [playerId, setPlayerId] = useState('')
   const [reason, setReason] = useState('')
 
@@ -140,6 +167,69 @@ export function AdminSms({ onHome }: { onHome: () => void }) {
     }
   }
 
+  const readOld = async () => {
+    if (oldText.trim().length < 8) {
+      setRecoverMsg('Paste the message from the merchant phone first.')
+      return
+    }
+    setRecoverBusy(true)
+    setRecoverMsg(null)
+    setPreview(null)
+    try {
+      const body = await api<Preview>('/api/admin/sms-preview', {
+        method: 'POST',
+        body: { text: oldText.trim() },
+      })
+      setPreview(body)
+    } catch (e) {
+      setRecoverMsg(describeApiError(e, 'Could not read that message.'))
+    } finally {
+      setRecoverBusy(false)
+    }
+  }
+
+  const recover = async () => {
+    if (!preview) return
+    if (!playerId.trim()) {
+      setRecoverMsg('Choose the player whose money this is.')
+      return
+    }
+    if (recoverNote.trim().length < 8) {
+      setRecoverMsg('Say where you found this payment — that note is what someone reads if it is disputed.')
+      return
+    }
+    setRecoverBusy(true)
+    setRecoverMsg(null)
+    try {
+      const body = await api<{ payment?: { credited_px?: number; balance?: number; username?: string } }>(
+        '/api/admin/actions',
+        {
+          method: 'POST',
+          body: {
+            action: 'recover_sms',
+            text: oldText.trim(),
+            userId: playerId.trim(),
+            reason: recoverNote.trim(),
+          },
+        },
+      )
+      const p = body.payment
+      setRecoverMsg(
+        `Credited ${p?.username ?? 'the player'} UGX ${money(preview.parsed.amount_ugx ?? 0)}.` +
+          (p?.balance !== undefined ? ` Balance now UGX ${money(Math.round(p.balance / 10))}.` : ''),
+      )
+      setOldText('')
+      setPreview(null)
+      setRecoverNote('')
+      await load()
+    } catch (e) {
+      setRecoverMsg(describeApiError(e, 'Could not credit that payment.'))
+      await load()
+    } finally {
+      setRecoverBusy(false)
+    }
+  }
+
   const reject = async (row: Row) => {
     if (reason.trim().length < 8) {
       setNote('A rejection needs a reason: it is the only record that this message was considered.')
@@ -195,6 +285,113 @@ export function AdminSms({ onHome }: { onHome: () => void }) {
           {settings.merchant_pay_code && <span className="num">code {settings.merchant_pay_code}</span>}
         </div>
       )}
+
+      {/* ---------------------------------------------------------- recovery ---
+          For money that arrived before the relay existed. The merchant phone's
+          inbox still has those messages; this turns one of them into a payment
+          without pretending it went through the queue. */}
+      <details className="mb-3 rounded-xl border border-white/10 bg-white/[0.02]">
+        <summary className="cursor-pointer px-3 py-2.5 text-[12px] font-bold text-slate-200">
+          Recover an older payment
+          <span className="ml-1 font-normal text-slate-500">— from the phone's message history</span>
+        </summary>
+
+        <div className="space-y-2.5 border-t border-white/[0.06] px-3 py-3">
+          <p className="text-[11px] leading-relaxed text-slate-400">
+            Copy the MTN message from the merchant phone and paste it below. It is read
+            first and nothing is credited until you choose a player. A message whose
+            transaction id is already on record is refused, so the same payment cannot
+            be recovered twice.
+          </p>
+
+          <textarea
+            value={oldText}
+            onChange={(e) => { setOldText(e.target.value); setPreview(null); setRecoverMsg(null) }}
+            rows={4}
+            placeholder="You have received UGX 50,000 from JOHN OKELLO at ... Transaction ID: ..."
+            className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-2 font-mono text-[11px] text-white placeholder:text-slate-600"
+          />
+
+          <button
+            type="button"
+            onClick={() => void readOld()}
+            disabled={recoverBusy || !oldText.trim()}
+            className="btn-ghost !py-1.5 !text-[11.5px] disabled:opacity-50"
+          >
+            {recoverBusy && !preview ? 'Reading…' : 'Read the message'}
+          </button>
+
+          {recoverMsg && (
+            <div className="rounded-lg border border-amber-400/30 bg-amber-400/[0.08] px-2.5 py-2 text-[11.5px] text-amber-200">
+              {recoverMsg}
+            </div>
+          )}
+
+          {preview && (
+            <div className="space-y-2 rounded-lg border border-white/10 bg-black/20 px-2.5 py-2.5 text-[11.5px]">
+              <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-300">
+                <span>Amount <b className="num text-white">
+                  {preview.parsed.amount_ugx !== null ? `UGX ${money(preview.parsed.amount_ugx)}` : '—'}
+                </b></span>
+                <span>Name <b className="text-white">{preview.parsed.payer_name ?? '—'}</b></span>
+                <span>Tx <b className="num text-white">{preview.parsed.reference ?? '—'}</b></span>
+              </div>
+
+              {preview.parsed.evidence.length > 0 && (
+                <p className="text-[10.5px] text-slate-500">{preview.parsed.evidence.join(' · ')}</p>
+              )}
+
+              {preview.parsed.problem && (
+                <p className="rounded border border-rose-400/30 bg-rose-400/[0.08] px-2 py-1.5 text-rose-200">
+                  The parser could not use this: {preview.parsed.problem}. Nothing will be credited.
+                </p>
+              )}
+
+              {preview.claimable === 'already' && (
+                <p className="rounded border border-amber-400/30 bg-amber-400/[0.08] px-2 py-1.5 text-amber-200">
+                  Already recorded{preview.existing?.username ? ` for ${preview.existing.username}` : ''} as{' '}
+                  <b>{preview.existing?.status}</b>. Recovering it again is refused.
+                </p>
+              )}
+
+              {preview.claimable === 'unknown' && (
+                <p className="rounded border border-white/15 bg-white/[0.04] px-2 py-1.5 text-slate-300">
+                  No transaction id was found, so this cannot be checked for duplicates.
+                  Copy the whole message, including the Transaction ID.
+                </p>
+              )}
+
+              {/* The credit only appears once the message has been read and is
+                  claimable. Someone who pastes and immediately wants to credit
+                  has to read this first, and that pause is the point. */}
+              {preview.parsed.amount_ugx && preview.claimable === 'yes' && !preview.parsed.problem && (
+                <div className="space-y-2 border-t border-white/[0.06] pt-2">
+                  <input
+                    value={playerId}
+                    onChange={(e) => setPlayerId(e.target.value)}
+                    placeholder="Player id (from Players)"
+                    className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 font-mono text-[11px] text-white placeholder:text-slate-600"
+                  />
+                  <input
+                    value={recoverNote}
+                    onChange={(e) => setRecoverNote(e.target.value)}
+                    placeholder="Where you found it, e.g. MTN statement 3 Dec"
+                    className="w-full rounded-lg border border-white/10 bg-black/30 px-2.5 py-1.5 text-[11px] text-white placeholder:text-slate-600"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void recover()}
+                    disabled={recoverBusy}
+                    className="btn-primary !py-1.5 !text-[11.5px] disabled:opacity-50"
+                  >
+                    {recoverBusy ? 'Crediting…' : `Credit UGX ${money(preview.parsed.amount_ugx)}`}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </details>
 
       <div className="mb-3 grid grid-cols-2 gap-1.5">
         {(['waiting', 'done'] as const).map((k) => (
