@@ -107,6 +107,11 @@ refusals are not recorded as payments, and the texts stay on the phone.
 Do this once, on the phone that will live by the till, before any player pays in.
 Each step says what to look at, so a failure points at the broken part.
 
+**0. Check the build number under the title.** It reads `Build abc1234 · v1.0.0.N`.
+A side-loaded app cannot update itself, and installing the new APK over the old one
+is otherwise invisible — the screen looks the same, so an old bug looks like a
+broken fix. Compare this against the release page before testing anything.
+
 **1. The app installs and opens.** Grant the SMS permission when asked. The
 status line must read `SMS access: granted`.
 
@@ -129,11 +134,15 @@ records nothing.
   slash, or a keyboard capitalising `https`. The field is prefilled with the right
   value, so the safest fix is to clear it and let it be filled again rather than
   to retype the domain.
-- `Not sent` / `null` — an app bug that is now fixed: the request was being
+- `Not sent` / `null` — in a build **older than** the one that shows a build
+  number, this was an app bug, now fixed: the request was being
   attempted on the thread that draws the screen, which Android forbids, and the
   exception it throws carries no message. In any build after this one the screen
   names the cause instead of printing `null`.
-- No reply at all — the phone has no data. The relay needs a working SIM with
+- No reply at all, or `Not sent`: press **Check the network**. It resolves the
+  relay host and reports the result without sending anything. "No network" means
+  the phone has no usable data — a merchant SIM can receive texts without having
+  data at all, which is easy to assume otherwise. The relay needs a working SIM with
   data, not the merchant SIM's voice-only plan.
 
 **3. Turn the phone's wifi off and repeat step 2.** It must still say `pong`.

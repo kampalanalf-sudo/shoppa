@@ -59,8 +59,26 @@ public class RelayActivity extends Activity {
         blurb.setText("Posts merchant confirmation texts to FloatBet. It reads SMS on "
                 + "this phone and sends copies to the server. It never sends a text.");
         blurb.setTextSize(13);
-        blurb.setPadding(0, pad / 2, 0, pad);
+        blurb.setPadding(0, pad / 2, 0, 0);
         root.addView(blurb);
+
+        /*
+         * Which build is this?
+         *
+         * Side-loaded, so there is no store to ask. Without this, installing the
+         * fixed APK over the broken one is invisible: the screen looks the same,
+         * the old symptom returns, and the fix looks broken when the install simply
+         * never happened. Print the first 7 characters of the commit, which is what
+         * a release page and a `git log` both show.
+         */
+        TextView build = new TextView(this);
+        String stamp = BuildConfig.BUILD_STAMP;
+        if (stamp.length() > 7) stamp = stamp.substring(0, 7);
+        build.setText("Build " + stamp + " · v" + BuildConfig.VERSION_NAME);
+        build.setTextSize(11);
+        build.setTextColor(0xFF808080);
+        build.setPadding(0, (int) (6 * getResources().getDisplayMetrics().density), 0, 0);
+        root.addView(build);
 
         SharedPreferences p = RelayStore.prefs(this);
 
@@ -122,6 +140,19 @@ public class RelayActivity extends Activity {
             RelaySender.ping(this);
         });
         root.addView(test);
+
+        /*
+         * When the ping fails, the next question is always "is it the network or
+         * the settings?" This answers that without sending anything.
+         */
+        Button net = new Button(this);
+        net.setText("Check the network");
+        net.setOnClickListener(v -> {
+            detailView.setText("Checking…");
+            RelaySender.reachability(this);
+            statusView.postDelayed(this::refreshStatus, 2500);
+        });
+        root.addView(net);
 
         statusView = new TextView(this);
         statusView.setTextSize(16);

@@ -82,6 +82,8 @@ jobs:
         env:
           FB_VERSION_CODE: ${{ steps.v.outputs.code }}
           FB_VERSION_NAME: ${{ steps.v.outputs.name }}
+          # Short commit, so the phone can be compared to the release at a glance.
+          FB_BUILD_STAMP: ${{ github.sha }}
         run: |
           cd android-relay
           chmod +x gradlew
