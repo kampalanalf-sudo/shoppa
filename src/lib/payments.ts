@@ -17,19 +17,78 @@ export type CollectResponse = {
   provider: string | null
   orderId: string
   message: string
+  /**
+   * Cards only. Confirm this with Stripe.js; the card details never touch our
+   * server and never touch DGateway directly.
+   */
+  client_secret?: string | null
+  /** 'test' when a dgw_test_ key is in play, so the UI can stop implying real money. */
+  mode?: 'test' | 'live'
+}
+
+/** The rails a player can choose between. Mirrors the server's routing table. */
+export type PayMethod = {
+  id: 'mobile_money' | 'card'
+  label: string
+  currencies: string[]
+  blurb: string
+}
+
+export const PAY_METHODS: PayMethod[] = [
+  {
+    id: 'mobile_money',
+    label: 'Mobile Money',
+    currencies: ['UGX', 'KES', 'TZS', 'RWF'],
+    blurb: 'MTN, Airtel, M-Pesa. You approve a prompt on your phone.',
+  },
+  {
+    id: 'card',
+    label: 'Card',
+    currencies: ['USD'],
+    blurb: 'Visa or Mastercard. Paid on this page, no phone prompt.',
+  },
+]
+
+/** Which method a currency belongs to. One place, matching the server. */
+export function methodForCurrency(currency: string): PayMethod['id'] {
+  return ['USD', 'EUR', 'GBP'].includes(currency.toUpperCase()) ? 'card' : 'mobile_money'
 }
 
 const post = <T,>(path: string, body: unknown): Promise<T> =>
   api<T>(path, { method: 'POST', body })
 
-/** Start a top-up. Opens a mobile-money prompt on the payer's phone. */
+/**
+ * Start a top-up.
+ *
+ * Mobile money opens a prompt on the payer's phone; a card returns a
+ * `client_secret` for Stripe.js. Same route and same key either way — only the
+ * currency decides the rail, which is why the caller does not pass a provider.
+ */
 export function collect(input: {
   amount: number
   currency?: string
-  phone: string
+  phone?: string
   description?: string
 }): Promise<CollectResponse> {
   return post<CollectResponse>('/api/collect', input)
+}
+
+/**
+ * Which vendor lines are up, so the screen can warn before a prompt is waited
+ * for that will never arrive. Advisory: a failure here must not block paying.
+ */
+export type LineHealth = {
+  mode: 'test' | 'live'
+  mtn: boolean | null
+  airtel: boolean | null
+}
+
+export async function lineHealth(): Promise<LineHealth | null> {
+  try {
+    return await api<LineHealth>('/api/health', { params: { op: 'health' } })
+  } catch {
+    return null
+  }
 }
 
 /** Send a withdrawal payout to any MTN/Airtel number. */
@@ -175,7 +234,7 @@ export function usePaymentPoll(reference: string | null) {
 // ------------------------------------------------------------- hosted mode --
 
 /**
- * Hosted checkout, ZENGAPAY's own payment page.
+ * Hosted checkout, the old provider's own payment page — removed.
  *
  * Unlike the old DGateway storefront this is not a static per-merchant URL:
  * the server creates a session and returns its one-time URL, so nothing about

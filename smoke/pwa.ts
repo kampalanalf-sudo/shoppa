@@ -78,7 +78,7 @@ const mustNever = [
   ['the collect function', 'https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/pay?op=collect'],
   ['the checkout function', 'https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/pay?op=checkout'],
   ['the status function', 'https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/pay?op=status&reference=x'],
-  ['the webhook', 'https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/webhooks-zengapay'],
+  ['the webhook', 'https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/webhooks-dgateway'],
   ['the admin queue', 'https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/admin-ops?op=parked'],
   ['supabase REST', 'https://dtroufrfavmjldtlprpn.supabase.co/rest/v1/wallets'],
   ['supabase auth', 'https://dtroufrfavmjldtlprpn.supabase.co/auth/v1/token'],

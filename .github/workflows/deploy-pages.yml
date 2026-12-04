@@ -82,12 +82,12 @@ jobs:
       - name: Verify the API client
         run: npm run test:api
 
-      # Phone normalisation, amount validation, status mapping and the webhook
-      # signed-string, against the real shared module. ZENGAPAY's rule is the
-      # opposite of the old provider's (no leading 0, no plus), and signing the
-      # wrong string means no top-up is ever credited.
-      - name: Verify the ZENGAPAY client
-        run: npm run test:zp
+      # Currency routing, whole-unit amounts, the webhook HMAC over the raw body,
+      # and the three places the provider's own docs disagree with the brief —
+      # against the real shared module. Signing the wrong string means no top-up
+      # is ever credited.
+      - name: Verify the DGateway client
+        run: npm run test:dgw
 
       # Deposits and Float. Two products where a wrong number is a player's money:
       # borrowed credit must not be withdrawable, a deposit code must pay the
@@ -154,12 +154,13 @@ jobs:
       - name: Verify the board games cannot be read or paid from the client
         run: npm run test:board
 
-      # Starts a real HTTP server that answers as ZENGAPAY, sends the real
-      # bundled function at it, and prints the request that goes over the wire.
-      # It is the only check that proves the endpoint, the auth header, the
-      # msisdn format and the webhook signature together — and it asserts that a
-      # webhook signed over the raw body (the natural mistake) is rejected.
-      - name: Verify the ZENGAPAY wire format
+      # Starts a real HTTP server that answers as DGateway, sends the real
+      # bundled functions at it, and prints the requests that go over the wire.
+      # It is the only check that proves the endpoint, the X-Api-Key header, the
+      # currency/provider pair and the webhook signature together — and it
+      # asserts that an unsigned delivery, a forged one, a wrong-amount one and a
+      # retried one all fail to credit twice.
+      - name: Verify the DGateway wire format
         run: npm run test:wire
 
       # Auth is compiled in at BUILD time: if these two are missing the bundle

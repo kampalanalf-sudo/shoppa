@@ -11,8 +11,7 @@
     "test:ui": "vite build --config smoke/vite.ui.config.ts && node smoke/dist-ui/ui.js",
     "test:layout": "vite build --config smoke/vite.layout.config.ts && node smoke/dist-layout/layout.js",
     "typecheck:api": "tsc -p tsconfig.api.json",
-    "test:zp": "vite build --config smoke/vite.zp.config.ts && node smoke/dist-zp/zp.js",
-    "test:wire": "node scripts/build-edge-functions.mjs --check && vite build --config smoke/vite.wire.config.ts && node smoke/dist-wire/wire.js",
+    "test:wire": "node scripts/build-edge-functions.mjs --check && vite build --config smoke/vite.dgw-wire.config.ts && node smoke/dist-dgw-wire/dgw-wire.js",
     "test:routes": "vite build --config smoke/vite.routes.config.ts && node smoke/dist-routes/routes.js",
     "test:edge": "node scripts/build-edge-functions.mjs --check && vite build --config smoke/vite.edge.config.ts && node smoke/dist-edge/edge.js",
     "test:api": "vite build --config smoke/vite.api.config.ts && node smoke/dist-api/api.js",
@@ -51,7 +50,8 @@
     "test:sessions": "vite build --config smoke/vite.sessions.config.ts && node smoke/dist-sessions/sessions.js",
     "test:sql": "node supabase/test/harness.mjs",
     "test:safety": "node supabase/test/float_safety.test.mjs",
-    "test:sms": "node supabase/test/sms_deposits.test.mjs && node supabase/test/sms_recovery.test.mjs && node supabase/test/relay_auth.test.mjs"
+    "test:sms": "node supabase/test/sms_deposits.test.mjs && node supabase/test/sms_recovery.test.mjs && node supabase/test/relay_auth.test.mjs",
+    "test:dgw": "node supabase/test/dgateway.test.mjs"
   },
   "dependencies": {
     "@capacitor/android": "^8.6.2",

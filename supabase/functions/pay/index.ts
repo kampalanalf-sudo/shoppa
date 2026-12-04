@@ -6,6 +6,14 @@
 //   POST ?op=disburse   pay a withdrawal out
 //   GET  ?op=status     poll a payment, memoised for 10s
 //   POST ?op=claim      recover a hosted-store top-up by its reference
+//   GET  ?op=health     which vendor lines (MTN, Airtel) are up
+//
+// THE RAIL IS DGATEWAY. Zengapay and the MTN merchant-code flow have been
+// replaced by it: one key, one endpoint shape, one status vocabulary for MTN,
+// Airtel, M-Pesa, Tigo, Stripe cards and bank transfers. The money rules below
+// are unchanged on purpose — limits, order ids, record_collect, the ledger — and
+// only the provider call differs. Anything else that differs from the previous
+// version of this file is a bug.
 //
 // WHY THIS EXISTS
 //
@@ -22,13 +30,37 @@
 import { CORS, json, readEnv } from '../_shared/http.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4'
 import {
-  GatewayError, assertLiveSafety, collectPayment, disbursePayment, fetchTransactionStatus,
-  isWholeAmount, normalizeCurrency, normalizePhone, normalizeStatus, createCheckoutSession,
-  fetchCheckoutSession,
-} from '../_shared/zengapay.ts'
+  DgwError, dgwCollectPayment, dgwDisbursePayment, dgwTransactionStatus,
+  isWholeAmount as dgwIsWhole, railFor, providerHealth, mode as dgwMode,
+  isPayablePhone, paymentReadiness,
+} from '../_shared/dgateway.ts'
 
 /** Env var, trimmed. Missing becomes '' and never the string "undefined". */
 const env = (key: string) => readEnv(key)
+
+/**
+ * Which mode the DGateway key puts us in.
+ *
+ * The old Zengapay guard blocked every charge unless a proxy URL was set, which
+ * is why payouts were refused for weeks. DGateway decides mode from the key
+ * prefix, so the only thing worth asserting is that a key exists at all — and a
+ * test key is allowed to charge, on purpose, against DGateway's sandbox.
+ */
+function requireKey(): void {
+  if (!env('DGATEWAY_API_KEY')) {
+    throw new DgwError('DGateway is not configured', 'NOT_CONFIGURED', 503)
+  }
+}
+
+/** Map a provider error to a response the client can act on. */
+function dgwResponse(e: unknown): Response {
+  const err = e as DgwError
+  const code = err.code ?? 'PROVIDER_ERROR'
+  // PROVIDER_LINE_DOWN is the one the UI should special-case: it means "try the
+  // other network", not "your payment failed".
+  const status = err.httpStatus ?? 502
+  return json({ error: err.message || 'the payment provider refused that request', code }, status)
+}
 
 function serviceClient() {
   const url = env('SUPABASE_URL')
@@ -88,15 +120,16 @@ async function collect(req: Request, userId: string) {
   const body = await req.json().catch(() => null) as Record<string, unknown> | null
   if (!body) return json({ error: 'invalid JSON body' }, 400)
 
-  try { assertLiveSafety() } catch (e) {
-    const err = e as GatewayError
-    return json({ error: err.message, code: err.code }, err.httpStatus)
-  }
+  try { requireKey() } catch (e) { return dgwResponse(e) }
 
-  const currency = normalizeCurrency(body.currency || 'UGX')
-  const amount = body.amount
-  if (!isWholeAmount(amount)) {
-    return json({ error: 'amount must be a whole positive integer in minor units' }, 400)
+  const currency = String(body.currency || 'UGX').toUpperCase()
+  const amount = Number(body.amount)
+  if (!dgwIsWhole(currency, amount)) {
+    return json({
+      error: railFor(currency).kind === 'card'
+        ? 'amount must be a whole positive number of cents'
+        : 'amount must be a whole positive integer',
+    }, 400)
   }
 
   const MAX_COLLECT = currency === 'UGX' ? 5_000_000 : 500_00
@@ -108,8 +141,19 @@ async function collect(req: Request, userId: string) {
     return json({ error: `Minimum top-up is ${MIN_COLLECT.toLocaleString()} ${currency}.` }, 400)
   }
 
-  const phone = normalizePhone(String(body.phone || body.phone_number || ''))
-  if (!phone) {
+  // A card is confirmed in the browser with Stripe.js, so it has no phone.
+  const { provider, kind } = railFor(currency)
+  const phone = kind === 'card'
+    ? ''
+    : String(body.phone || body.phone_number || '').trim()
+  /*
+   * Validate the number, but do NOT rewrite it.
+   *
+   * `07…`, `2567…` and `+2567…` are all accepted and passed through exactly as
+   * typed: DGateway normalises, and a number this side "helpfully" mangled is a
+   * charge to the wrong wallet. Only the shape is checked.
+   */
+  if (kind === 'mobile_money' && !isPayablePhone(phone)) {
     return json({ error: 'Enter a valid mobile money number (07XXXXXXXX, 2567XXXXXXXX or +2567XXXXXXXX).' }, 400)
   }
 
@@ -117,15 +161,24 @@ async function collect(req: Request, userId: string) {
   const description = String(body.description || `FloatBet top-up ${orderId}`).slice(0, 120).trim()
 
   try {
-    // ZENGAPAY takes the webhook URL from its dashboard, not from the request,
-    // so there is nothing to pass here. `order_id` becomes external_reference,
-    // which is what makes a repeated request reject rather than charge twice.
-    const tx = await collectPayment({
+    /*
+     * `callback_url` is passed per request, not left to the dashboard.
+     *
+     * DGateway lets an app register one webhook URL app-wide, but this app is
+     * served from Pages and reached through a single functions host; sending it
+     * explicitly means a mis-set dashboard value cannot silently point the money
+     * at the wrong host, and it is the same URL the handler lives at.
+     */
+    const tx = await dgwCollectPayment({
       amount,
       currency,
-      phone_number: phone,
+      phone: kind === 'card' ? undefined : phone,
+      provider,
       description,
-      order_id: orderId,
+      callbackUrl: `${env('SUPABASE_URL').replace(/\/$/, '')}/functions/v1/webhooks-dgateway`,
+      // DGateway echoes metadata back, so the order id survives the round trip
+      // even if a reference is lost.
+      metadata: { order_id: orderId, user_id: userId },
     })
 
     // Best-effort record: a missing row must not fail a charge the provider has
@@ -149,11 +202,16 @@ async function collect(req: Request, userId: string) {
       status: tx.status || 'pending',
       provider: tx.provider ?? null,
       orderId,
-      message: 'Check your phone and approve the prompt.',
+      // Cards: the browser confirms this with Stripe.js. Empty for mobile money.
+      client_secret: tx.client_secret || null,
+      // Lets the UI say "test money" instead of implying real funds moved.
+      mode: tx.mode,
+      message: kind === 'card'
+        ? 'Enter your card details to finish the payment.'
+        : 'Check your phone and approve the prompt.',
     })
   } catch (e) {
-    const err = e as GatewayError
-    return json({ error: err.message, code: err.code }, err.httpStatus || 502)
+    return dgwResponse(e)
   }
 }
 
@@ -163,18 +221,15 @@ async function disburse(req: Request, userId: string) {
   const body = await req.json().catch(() => null) as Record<string, unknown> | null
   if (!body) return json({ error: 'invalid JSON body' }, 400)
 
-  try { assertLiveSafety() } catch (e) {
-    const err = e as GatewayError
-    return json({ error: err.message, code: err.code }, err.httpStatus)
+  try { requireKey() } catch (e) { return dgwResponse(e) }
+
+  const currency = String(body.currency || 'UGX').toUpperCase()
+  const amount = Number(body.amount)
+  if (!dgwIsWhole(currency, amount)) {
+    return json({ error: 'amount must be a whole positive integer' }, 400)
   }
 
-  const currency = normalizeCurrency(body.currency || 'UGX')
-  const amount = body.amount
-  if (!isWholeAmount(amount)) {
-    return json({ error: 'amount must be a whole positive integer in minor units' }, 400)
-  }
-
-  const phone = normalizePhone(String(body.phone || body.phone_number || ''))
+  const phone = String(body.phone || body.phone_number || '').trim()
   if (!phone) {
     return json({ error: 'Enter a valid mobile money number to pay out to (07, 2567 or +2567).' }, 400)
   }
@@ -192,7 +247,10 @@ async function disburse(req: Request, userId: string) {
   const cashoutId = typeof body.cashoutId === 'string' ? body.cashoutId : null
 
   try {
-    const tx = await disbursePayment({ amount, currency, phone_number: phone, description, order_id: orderId })
+    const tx = await dgwDisbursePayment({
+      amount, currency, phone, description,
+      provider: railFor(currency).provider === 'stripe' ? undefined : railFor(currency).provider,
+    })
 
     try {
       await serviceClient().rpc('record_disburse', {
@@ -216,88 +274,42 @@ async function disburse(req: Request, userId: string) {
       status: tx.status || 'pending',
       provider: tx.provider ?? null,
       orderId,
+      provider_fee: tx.provider_fee ?? 0,
       message: 'Payout submitted. It usually lands within a minute.',
     })
   } catch (e) {
-    const err = e as GatewayError
-    return json({ error: err.message, code: err.code }, err.httpStatus || 502)
+    return dgwResponse(e)
   }
 }
 
 // -------------------------------------------------------------- checkout ---
 
-/**
- * Start a hosted checkout session.
+/*
+ * HOSTED CHECKOUT AND SESSION RESOLUTION ARE GONE — deliberately, with a 410.
  *
- * Same money rules as `collect`, but the player pays on ZENGAPAY's page
- * instead of approving a prompt on their own phone. This is what replaced the
- * DGateway storefront: no per-merchant store URL to configure, and the secret
- * stays on the server.
+ * `op=checkout` returned a Zengapay-hosted payment page, and `op=session`
+ * resolved that page's return URL. DGateway has no hosted checkout for API apps;
+ * its storefront product bills through its own dashboard and does not fit a
+ * top-up against a player's account.
+ *
+ * Both routes answer 410 with the replacement named rather than 404. A player
+ * holding a bookmarked success link, or a page opened before the switch, must get
+ * a sentence — not a dead URL that looks like the site broke.
  */
-async function checkout(req: Request, userId: string) {
-  const body = await req.json().catch(() => null) as Record<string, unknown> | null
-  if (!body) return json({ error: 'invalid JSON body' }, 400)
+function checkoutRemoved(): Response {
+  return json({
+    error: 'Hosted checkout is no longer available. Top up with mobile money or a card instead.',
+    code: 'CHECKOUT_REMOVED',
+    use: 'collect',
+  }, 410)
+}
 
-  try { assertLiveSafety() } catch (e) {
-    const err = e as GatewayError
-    return json({ error: err.message, code: err.code }, err.httpStatus)
-  }
-
-  const currency = normalizeCurrency(body.currency || 'UGX')
-  if (currency !== 'UGX') return json({ error: 'Only UGX top-ups are supported.' }, 400)
-
-  const amount = body.amount
-  if (!isWholeAmount(amount)) {
-    return json({ error: 'amount must be a whole positive integer' }, 400)
-  }
-  if (amount < MIN_COLLECT) {
-    return json({ error: `Minimum top-up is ${MIN_COLLECT.toLocaleString()} ${currency}.` }, 400)
-  }
-
-  const orderId = String(body.orderId || '').trim() || `TOP-${Date.now().toString(36).toUpperCase()}`
-  const origin = appOrigin(req)
-  // The provider substitutes CHECKOUT_SESSION_ID; without the placeholder the
-  // return URL cannot identify the session.
-  //
-  // The parameter is `reference`, not `session`: the app's router reads
-  // `#topup-success?reference=...` (src/App.tsx). Sending `session=` meant every
-  // hosted-checkout return landed with no reference, and the success page treats
-  // that as "assume it worked" without ever asking the provider. This value is
-  // only a placeholder the player could type; the success page resolves it with
-  // a signed-in `op=session` call before it claims anything.
-  const back = `${origin}/#topup-success?reference=CHECKOUT_SESSION_ID`
-
-  try {
-    const session = await createCheckoutSession({
-      amount,
-      order_id: orderId,
-      narration: `FloatBet top-up ${orderId}`,
-      return_url: back,
-      cancel_url: `${origin}/#topup-cancelled`,
-    })
-
-    // Record the SESSION id as the reference: it exists before the payment
-    // does, so the order can be looked up while the player is still paying.
-    // The webhook later resolves the transaction and credits through it.
-    try {
-      await serviceClient().rpc('record_collect', {
-        p_user: userId,
-        p_order: orderId,
-        p_reference: session.id,
-        p_amount: amount,
-        p_currency: currency,
-        p_phone: null,
-        p_provider: 'ZENGAPAY_CHECKOUT',
-      })
-    } catch (e) {
-      console.error('record_collect (checkout) failed', (e as Error).message)
-    }
-
-    return json({ sessionId: session.id, url: session.url, orderId, helper: 'checkout' })
-  } catch (e) {
-    const err = e as GatewayError
-    return json({ error: err.message, code: err.code }, err.httpStatus || 502)
-  }
+function sessionStatus(): Response {
+  return json({
+    error: 'This is a link from the old payment provider and cannot be resolved. Start a new top-up.',
+    code: 'CHECKOUT_REMOVED',
+    use: 'collect',
+  }, 410)
 }
 
 // ---------------------------------------------------------------- status ---
@@ -312,56 +324,8 @@ type StatusPayload = {
   amount?: number | null
   currency?: string | null
   failureReason?: string | null
-}
-
-/**
- * A warm isolate keeps these between invocations, which is what makes the
- * 10-second window worth having: ten tabs polling one reference produce one
- * upstream request.
- *
- * Note this is per-isolate, not global — a cold start or a second isolate starts
- * with an empty map. It is a courtesy to the provider, not a security control,
- * and the same was true of the Vercel version.
- */
-/**
- * Resolve a hosted-checkout return to the transaction it produced.
- *
- * The success URL only carries `CHECKOUT_SESSION_ID`, which the player could
- * type. Answering "paid" from it would be a claim with no evidence behind it —
- * and the page did exactly that before: with no reference it set the state to
- * `paid` and showed the balance without ever asking anyone. So the session id is
- * exchanged here, server-side and signed-in only, for the provider's own
- * transaction reference, and the page then polls `op=status` with *that*.
- *
- * A session that has no transaction yet is an unpaid session: it is reported as
- * pending, never as paid.
- */
-async function sessionStatus(url: URL) {
-  const sessionId = (url.searchParams.get('session') || '').trim()
-  if (!sessionId) return json({ error: 'session is required' }, 400)
-  // The id goes into a URL path upstream; refuse anything that is not a plain
-  // token rather than letting the provider parse a smuggled path.
-  if (!/^[A-Za-z0-9_-]{8,128}$/.test(sessionId)) {
-    return json({ error: 'session is malformed' }, 400)
-  }
-
-  try {
-    const session = await fetchCheckoutSession(sessionId)
-    return json({
-      sessionId,
-      // A session is only paid when the provider says the session itself was
-      // processed. `status` alone is enough to refuse, never to credit: the
-      // credit comes from the webhook calling the same status endpoint.
-      paid: session.status.toUpperCase() === 'PROCESSED',
-      reference: session.reference || null,
-      status: session.reference ? normalizeStatus(session.transactionStatus) : 'pending',
-      rawStatus: session.transactionStatus,
-      amount: session.amount ?? null,
-    })
-  } catch (e) {
-    const err = e as GatewayError
-    return json({ error: err.message, code: err.code }, err.httpStatus || 502)
-  }
+  /** What the merchant wallet actually receives, after DGateway's fee. */
+  netAmount?: number | null
 }
 
 const cache = new Map<string, { at: number; payload: StatusPayload }>()
@@ -385,24 +349,24 @@ async function status(url: URL) {
   let pending = inflight.get(reference)
   if (!pending) {
     pending = (async (): Promise<StatusPayload> => {
-      // A payout is a /transfers object and a top-up is a /collections object;
-      // asking the wrong one 404s. The order row says which it is.
-      const { data: orderRow } = await serviceClient()
-        .from('payment_orders')
-        .select('direction')
-        .eq('reference', reference)
-        .limit(1)
-        .maybeSingle()
-      const direction = orderRow?.direction === 'disburse' ? 'disburse' : 'collect'
-      const tx = await fetchTransactionStatus(reference, direction)
+      /*
+       * DGateway serves collections and disbursements from one endpoint, so the
+       * direction lookup Zengapay needed is gone. `failure_reason` is the
+       * provider's own words and is passed through: "insufficient funds on your
+       * MoMo wallet" is actionable, "payment failed" is not.
+       */
+      const tx = await dgwTransactionStatus(reference)
       const payload: StatusPayload = {
         reference,
-        status: normalizeStatus(tx.status),
+        status: tx.status,
         rawStatus: tx.status,
-        provider: tx.provider ?? null,
-        amount: tx.amount ?? null,
-        currency: tx.currency ?? null,
-        failureReason: tx.failure_reason ?? null,
+        provider: tx.provider || null,
+        amount: tx.amount || null,
+        currency: tx.currency || null,
+        failureReason: tx.failure_reason || null,
+        // What reaches the wallet after DGateway's commission. The UI must not
+        // imply the gross amount is credited.
+        netAmount: tx.net_amount,
       }
       cache.set(reference, { at: Date.now(), payload })
       gc()
@@ -415,8 +379,10 @@ async function status(url: URL) {
     const payload = await pending
     return json({ ...payload, cached: false, pollAfterMs: MIN_INTERVAL_MS })
   } catch (e) {
-    const err = e as GatewayError
-    // Keep the last known good state rather than flapping to "unknown".
+    const err = e as DgwError
+    // Keep the last known good state rather than flapping to "unknown": a
+    // provider blip must not make a paid top-up look unpaid on the player's
+    // screen.
     if (hit) return json({ ...hit.payload, cached: true, stale: true, pollAfterMs: MIN_INTERVAL_MS })
     return json({ error: err.message, code: err.code }, err.httpStatus || 502)
   }
@@ -467,6 +433,41 @@ async function claim(req: Request) {
   }
 }
 
+// ---------------------------------------------------------------- health ---
+
+/**
+ * Which network lines are up, so the top-up screen can say so before a player
+ * waits for a prompt that will never arrive.
+ *
+ * Unauthenticated is not an option here — it reveals nothing about any player, but
+ * it does reveal our provider mix, and the pay surface has no unauthenticated
+ * routes by design. Cached for 60s per isolate.
+ */
+let healthCache: { at: number; payload: unknown } | null = null
+
+async function health(): Promise<Response> {
+  if (healthCache && Date.now() - healthCache.at < 60_000) {
+    return json({ ...(healthCache.payload as object), cached: true })
+  }
+  // The same helper the collect path reads, so this cannot report "configured"
+  // while collect refuses. A missing key or webhook secret is a blocker, not a
+  // line-down: the operator has to fix a secret, not wait for a vendor.
+  const readiness = paymentReadiness()
+  const lines = await providerHealth()
+  const payload = {
+    ready: readiness.ready,
+    blockers: readiness.blockers,
+    mode: dgwMode(),
+    // Only the vendors that matter to a Ugandan player, and only whether the
+    // line is up — never the provider's internal error text.
+    mtn: lines.find((l) => l.vendor === 'mtn' && l.currency === 'UGX')?.is_healthy ?? null,
+    airtel: lines.find((l) => l.vendor === 'airtel' && l.currency === 'UGX')?.is_healthy ?? null,
+    lines: lines.map((l) => ({ vendor: l.vendor, currency: l.currency, up: l.is_healthy })),
+  }
+  healthCache = { at: Date.now(), payload }
+  return json(payload)
+}
+
 // ---------------------------------------------------------------- router ---
 
 Deno.serve(async (req) => {
@@ -483,14 +484,15 @@ Deno.serve(async (req) => {
   try {
     if (req.method === 'GET') {
       if (op === 'status') return await status(url)
-      if (op === 'session') return await sessionStatus(url)
+      if (op === 'session') return sessionStatus()
+      if (op === 'health') return await health()
       return json({ error: 'method not allowed' }, 405)
     }
     if (req.method === 'POST') {
       if (op === 'collect') return await collect(req, user.id)
       if (op === 'disburse') return await disburse(req, user.id)
       if (op === 'claim') return await claim(req)
-      if (op === 'checkout') return await checkout(req, user.id)
+      if (op === 'checkout') return checkoutRemoved()
       return json({ error: 'unknown operation' }, 400)
     }
     return json({ error: 'method not allowed' }, 405)

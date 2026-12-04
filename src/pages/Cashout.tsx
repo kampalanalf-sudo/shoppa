@@ -133,7 +133,7 @@ export function Cashout({ onBack }: { onBack: () => void }) {
       held = String(data)
 
       // 2. move the money. Mobile money goes through our server route, which
-      //    holds the ZENGAPAY token; crypto stays on the ProxiCash desk.
+      //    holds the DGateway key; crypto stays on the ProxiCash desk.
       let res: { message?: string; reference?: string }
       if (tab === 'momo') {
         res = await disburse({

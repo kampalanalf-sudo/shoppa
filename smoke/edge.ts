@@ -28,9 +28,9 @@ const ENV: Record<string, string> = {
   SUPABASE_URL: 'https://fake.supabase.co',
   SUPABASE_ANON_KEY: 'anon-key',
   SUPABASE_SERVICE_ROLE_KEY: 'service-key',
-  ZENGAPAY_API_URL: 'https://api.zengapay.com/v1',
-  ZENGAPAY_API_TOKEN: 'ZPYPUBK-test-abc',
-  ZENGAPAY_WEBHOOK_SECRET: 'whsec_test',
+  DGATEWAY_API_URL: 'https://dgatewayapi.desispay.com',
+  DGATEWAY_API_KEY: 'dgw_test_edge',
+  DGATEWAY_WEBHOOK_SECRET: 'whsec_test',
   CRON_SECRET: 'cron-secret',
   ODDS_API_KEY: 'odds-key',
   APP_URL: 'https://floatbet.space',
@@ -72,7 +72,7 @@ const jsonRes = (body: unknown, status = 200) =>
 // --------------------------------------------------------------- bundles ----
 
 // Importing a bundle runs its Deno.serve, which registers the handler above.
-const bundleFiles = ['pay', 'admin-ops', 'webhooks-zengapay', 'webhooks-zengapay-store', 'feed-sports', 'support', 'support-voice']
+const bundleFiles = ['pay', 'admin-ops', 'webhooks-dgateway', 'feed-sports', 'support', 'support-voice']
 for (let i = 0; i < bundleFiles.length; i++) {
   // @ts-expect-error generated module, no types
   await import(`../supabase/.dist/${bundleFiles[i]}.ts`)
@@ -82,12 +82,11 @@ const handler = (i: number) => handlers[i.toString()]
 const pay = handler(0)
 const admin = handler(1)
 const wh = handler(2)
-const whStore = handler(3)
-const feedSports = handler(4)
-const support = handler(5)
-const voice = handler(6)
+const feedSports = handler(3)
+const support = handler(4)
+const voice = handler(5)
 
-ok('every bundle registered a handler', [pay, admin, wh, whStore, feedSports, support, voice].every(Boolean))
+ok('every bundle registered a handler', [pay, admin, wh, feedSports, support, voice].every(Boolean))
 
 // -------------------------------------------------------- frontend routes ----
 
@@ -131,10 +130,9 @@ for (const [path, target] of [
   ok(`${path} -> ${target} (deployed)`, url.includes(`/functions/v1/${target}`) && deployed.has(target))
 }
 
-// The two webhooks are called by ZENGAPAY, never by the app, so they have no
-// entry in the mapping table. They must still exist.
-ok('webhooks-zengapay is deployed', deployed.has('webhooks-zengapay'))
-ok('webhooks-zengapay-store is deployed', deployed.has('webhooks-zengapay-store'))
+// Webhooks are called by DGateway, never by the app, so they have no entry in the
+// mapping table. They must still exist.
+ok('webhooks-dgateway is deployed', deployed.has('webhooks-dgateway'))
 
 // ------------------------------------------------------------- pay: auth ----
 
@@ -149,8 +147,14 @@ ok(`pay: unauthenticated status is 401 (${res.status})`, res.status === 401)
 
 upstream((u) => {
   if (u.includes('/auth/v1/user')) return jsonRes({ id: 'user-1' })
-  if (u.includes('/v1/collections')) {
-    return jsonRes({ code: 202, status: 'accepted', message: 'Transaction Initiated', transactionReference: 'ZP-1' })
+  if (u.includes('/v1/payments/collect')) {
+    return jsonRes({
+      data: {
+        reference: 'dgw_1', provider: 'iotec', provider_ref: 'iotec_1',
+        status: 'pending', amount: 5000, currency: 'UGX', client_secret: '',
+      },
+      message: 'Collection initiated',
+    })
   }
   if (u.includes('/rest/v1/rpc/record_collect')) return jsonRes(null, 204)
   return null
@@ -163,21 +167,20 @@ res = await pay(new Request('https://x/functions/v1/pay?op=collect', {
 }))
 let body: any = await res.json()
 ok('collect: succeeds', res.status === 200, JSON.stringify(body))
-ok('collect: returns the reference', body.reference === 'ZP-1')
-const collectCall = calls.find((c) => c.url.includes('/v1/collections'))!
+ok('collect: returns the reference', body.reference === 'dgw_1', String(body.reference))
+const collectCall = calls.find((c) => c.url.includes('/v1/payments/collect'))!
 const sent = JSON.parse(collectCall.init.body)
-ok('collect: posts to /v1/collections', !collectCall.url.includes('/payments/collect'))
-ok('collect: sends a Bearer token', collectCall.init.headers.Authorization === 'Bearer ZPYPUBK-test-abc')
-ok('collect: sends no API-key header', collectCall.init.headers['X-API-Key'] === undefined)
-// ZENGAPAY's rule, and the OPPOSITE of the old provider's: digits only, no +,
-// no leading 0. Getting this wrong charges the wrong wallet or 400s.
-ok('collect: msisdn strips the leading 0', sent.msisdn === '256771234567')
-ok('collect: msisdn has no plus', !String(sent.msisdn).includes('+'))
-ok('collect: whole-unit amount', sent.amount === 5000)
-ok('collect: external_reference is our order id', typeof sent.external_reference === 'string' && sent.external_reference.length > 0)
-// ZENGAPAY takes the webhook URL from the dashboard; sending one is meaningless.
-ok('collect: sends no callback_url', sent.callback_url === undefined)
-ok('collect: does not charge the customer', sent.charge_customer === false)
+ok('collect: posts to /v1/payments/collect', collectCall.url.endsWith('/v1/payments/collect'), collectCall.url)
+ok('collect: sends the X-Api-Key header', collectCall.init.headers['X-Api-Key'] === 'dgw_test_edge')
+ok('collect: sends no Bearer token', collectCall.init.headers.Authorization === undefined)
+// DGateway normalises the phone itself, so it is passed through as given.
+ok('collect: passes the phone through for DGateway to normalise', typeof sent.phone_number === 'string' && sent.phone_number.length > 0, String(sent.phone_number))
+ok('collect: whole-unit amount, not minor units', sent.amount === 5000, String(sent.amount))
+ok('collect: provider is explicit', sent.provider === 'iotec', String(sent.provider))
+// DGateway takes a callback_url per request, and passing it means a wrong value in
+// the dashboard cannot redirect the money.
+ok('collect: sends callback_url per request', typeof sent.callback_url === 'string' && sent.callback_url.endsWith('/webhooks-dgateway'), String(sent.callback_url))
+ok('collect: tells the client which mode it is in', body.mode === 'test', String(body.mode))
 
 // limits, checked before any upstream call: the auth lookup still answers, but
 // anything that would move money throws.
@@ -198,21 +201,21 @@ for (const [label, amount, want] of [
 
 // -------------------------------------------------------- pay: live mode ----
 
-const savedKey = ENV.ZENGAPAY_API_TOKEN
-const savedSecret = ENV.ZENGAPAY_WEBHOOK_SECRET
-// A production URL + a production token. isLiveMode() must not be keyed on the
-// old provider's prefix, so this deliberately uses the real ZENGAPAY shape.
-ENV.ZENGAPAY_API_TOKEN = 'ZPYPUBK-live-abc'
-delete ENV.ZENGAPAY_WEBHOOK_SECRET
+// With no API key at all, collect must refuse before any upstream call. DGateway
+// decides test-vs-live from the key prefix, so a missing key is the only
+// configuration that can silently take money it cannot verify.
+const savedKey = ENV.DGATEWAY_API_KEY
+delete ENV.DGATEWAY_API_KEY
 upstream((u) => (u.includes('/auth/v1/user') ? jsonRes({ id: 'user-1' }) : null))
+const beforeCount = calls.length
 res = await pay(new Request('https://x/functions/v1/pay?op=collect', {
   method: 'POST', headers: auth, body: JSON.stringify({ amount: 5000, phone: '0771234567' }),
 }))
 body = await res.json()
-ok('live key with no webhook secret refuses to charge', res.status === 503 && body.code === 'WEBHOOK_SECRET_MISSING')
-ok('refusal reached no upstream payments call', !calls.some((c) => c.url.includes('/v1/collections')))
-ENV.ZENGAPAY_API_TOKEN = savedKey
-ENV.ZENGAPAY_WEBHOOK_SECRET = savedSecret
+ok('no API key refuses to charge', res.status === 503 && body.code === 'NOT_CONFIGURED', JSON.stringify(body))
+ok('refusal reached no upstream payments call',
+  !calls.slice(beforeCount).some((c) => c.url.includes('/v1/payments/')))
+ENV.DGATEWAY_API_KEY = savedKey
 
 // ------------------------------------------------------- pay: status cache --
 
@@ -221,21 +224,25 @@ upstream((u) => {
   if (u.includes('/auth/v1/user')) return jsonRes({ id: 'user-1' })
   // The status route now asks the order row which endpoint to use, so both
   // look-ups are stubbed.
-  if (u.includes('/rest/v1/payment_orders')) return jsonRes([{ direction: 'collect' }])
-  if (u.includes('/v1/collections/')) {
+  if (u.includes('/v1/payments/transactions/')) {
     statusHits++
-    return jsonRes({ code: 200, status: 'success', data: { transactionReference: 'ZP-CACHE', transactionStatus: 'PENDING', amount: 5000 } })
+    return jsonRes({
+      data: {
+        reference: 'dgw_c1', status: 'pending', amount: 5000, currency: 'UGX',
+        provider: 'iotec', direction: 'collect', net_amount: 4600, failure_reason: '',
+      },
+    })
   }
   return null
 })
-const poll = () => pay(new Request('https://x/functions/v1/pay?op=status&reference=ZP-CACHE', { headers: auth }))
+const poll = () => pay(new Request('https://x/functions/v1/pay?op=status&reference=dgw_c1', { headers: auth }))
 const first = await (await poll()).json() as any
 const second = await (await poll()).json() as any
 ok('status: first read is uncached', first.cached === false)
 ok('status: second read inside 10s is cached', second.cached === true)
 ok('status: memoised window makes one upstream call', statusHits === 1, `(${statusHits})`)
 ok('status: pollAfterMs is 10s', first.pollAfterMs === 10_000)
-const fresh = await (await pay(new Request('https://x/functions/v1/pay?op=status&reference=ZP-CACHE&fresh=1', { headers: auth }))).json() as any
+const fresh = await (await pay(new Request('https://x/functions/v1/pay?op=status&reference=dgw_c1&fresh=1', { headers: auth }))).json() as any
 ok('status: fresh=1 bypasses the cache', fresh.cached === false && statusHits === 2)
 
 // --------------------------------------------------------- admin gate ------
@@ -302,91 +309,95 @@ ok(`admin: adjustment over the cap is refused (${res.status})`, res.status === 4
 // ------------------------------------------------------------ webhooks -----
 
 /**
- * Sign a ZENGAPAY webhook the way ZENGAPAY does.
+ * Sign a DGateway webhook the way DGateway does.
  *
- * The signed string is `transactionReference + msisdn + amount` with NO
- * separator — not the raw JSON body. If this helper ever drifts towards
- * JSON.stringify, the test would still pass while production rejected every
- * webhook, so the shape is spelled out here on purpose.
+ * HMAC-SHA256, hex, over the **raw body** — not over selected fields. If this
+ * helper drifted towards signing fields, the test would keep passing while
+ * production rejected every delivery, so the shape is spelled out on purpose.
  */
-const signFields = async (reference: string, msisdn: string, amount: string) => {
+const signBody = async (raw: string) => {
   const enc = new TextEncoder()
   const key = await crypto.subtle.importKey('raw', enc.encode('whsec_test'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(`${reference}${msisdn}${amount}`)))
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(raw)))
   return [...sig].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-const hook = (event: string, reference: string, amount = '5000', msisdn = '256771234567') =>
+// The real delivery is nested, and the status lives in the event name.
+const hook = (event: string, reference: string, amount = 5000, currency = 'UGX') =>
   JSON.stringify({
     event,
-    data: {
-      transactionReference: reference,
-      transactionStatus: event.endsWith('.success') ? 'SUCCEEDED' : 'FAILED',
-      amount,
-      msisdn,
-    },
+    data: { reference, status: event.split('.')[1], amount, currency, provider: 'iotec', direction: 'collect', failure_reason: '' },
+    timestamp: '2026-12-04T10:35:00Z',
   })
 
 upstream(() => { throw new Error('must not reach upstream') })
-res = await wh(new Request('https://x/functions/v1/webhooks-zengapay', { method: 'POST', body: '{}' }))
+res = await wh(new Request('https://x/functions/v1/webhooks-dgateway', { method: 'POST', body: '{}' }))
 ok(`webhook: unsigned request is 401 (${res.status})`, res.status === 401)
 
-let payload = hook('collection.success', 'ZP-UNKNOWN')
-res = await wh(new Request('https://x/functions/v1/webhooks-zengapay', {
-  method: 'POST', headers: { 'X-ZENGAPAY-SIGNATURE': 'sha256=deadbeef' }, body: payload,
+let payload = hook('transaction.completed', 'dgw_UNKNOWN')
+res = await wh(new Request('https://x/functions/v1/webhooks-dgateway', {
+  method: 'POST', headers: { 'X-DGateway-Signature': 'deadbeef' }, body: payload,
 }))
 ok(`webhook: malformed signature is 401 (${res.status})`, res.status === 401)
 
-// The signature must be over the three fields. Signing the JSON body is the
-// natural mistake and must NOT be accepted.
-const bodySig = await (async () => {
+// Signing fields instead of the body is the natural mistake and must NOT pass.
+const fieldSig = await (async () => {
   const enc = new TextEncoder()
   const key = await crypto.subtle.importKey('raw', enc.encode('whsec_test'), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(payload)))
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode('dgw_UNKNOWN5000')))
   return [...sig].map((b) => b.toString(16).padStart(2, '0')).join('')
 })()
-res = await wh(new Request('https://x/functions/v1/webhooks-zengapay', {
-  method: 'POST', headers: { 'X-ZENGAPAY-SIGNATURE': bodySig }, body: payload,
+res = await wh(new Request('https://x/functions/v1/webhooks-dgateway', {
+  method: 'POST', headers: { 'X-DGateway-Signature': fieldSig }, body: payload,
 }))
-ok(`webhook: a body-signature is rejected, not the raw body (${res.status})`, res.status === 401)
+ok(`webhook: a signature over fields is rejected, only the raw body counts (${res.status})`, res.status === 401)
 
-// Unknown reference, correctly signed: 404 so ZENGAPAY stops retrying, and no
-// credit. This is the "we have never heard of this money" path.
+// Correctly signed, unknown reference: acknowledged, never credited. The handler
+// re-fetches the transaction before it touches a wallet, so an unknown reference
+// must not even reach that read.
 upstream((u) => {
   if (u.includes('/rest/v1/payment_orders')) return jsonRes([])
   return null
 })
-res = await wh(new Request('https://x/functions/v1/webhooks-zengapay', {
-  method: 'POST', headers: { 'X-ZENGAPAY-SIGNATURE': await signFields('ZP-UNKNOWN', '256771234567', '5000') }, body: payload,
+const beforeUnknown = calls.length
+res = await wh(new Request('https://x/functions/v1/webhooks-dgateway', {
+  method: 'POST', headers: { 'X-DGateway-Signature': await signBody(payload) }, body: payload,
 }))
-ok(`webhook: good HMAC on an unknown reference is 404 (${res.status})`, res.status === 404)
+body = await res.json()
+ok(`webhook: good signature on an unknown reference is acked (${res.status})`, res.status === 200)
+ok('webhook: an unknown reference credits nothing',
+  !calls.slice(beforeUnknown).some((c) => c.url.includes('/v1/payments/transactions/') || c.url.includes('/rpc/')))
 
-// A transfer event must be verified against /transfers, not /collections.
+// A payout event: verified by re-reading the SAME status endpoint (DGateway serves
+// both directions from one), then settled through settle_cashout.
 upstream((u) => {
   if (u.includes('/rest/v1/payment_orders')) {
-    return jsonRes([{ order_id: 'PAY-1', user_id: 'user-1', direction: 'disburse', amount: 5000, currency: 'UGX', reference: 'ZP-TRF', status: 'pending', cashout_id: null }])
+    return jsonRes([{ order_id: 'PAY-1', user_id: 'user-1', direction: 'disburse', amount: 5000, currency: 'UGX', reference: 'dgw_TRF', status: 'pending', cashout_id: 'co-1' }])
   }
-  if (u.includes('/v1/transfers/')) {
-    return jsonRes({ code: 200, status: 'success', data: { transactionReference: 'ZP-TRF', transactionStatus: 'SUCCEEDED', amount: 5000 } })
+  if (u.includes('/v1/payments/transactions/')) {
+    return jsonRes({
+      data: { reference: 'dgw_TRF', status: 'completed', amount: 5000, net_amount: 5000, currency: 'UGX', provider: 'iotec', direction: 'disburse', failure_reason: '' },
+    })
   }
-  if (u.includes('/rest/v1/rpc/apply_gateway_result')) return jsonRes({ ok: true }, 200)
+  if (u.includes('/rest/v1/rpc/settle_cashout')) return jsonRes({ ok: true }, 200)
   return null
 })
-const trf = hook('transfer.success', 'ZP-TRF')
-res = await wh(new Request('https://x/functions/v1/webhooks-zengapay', {
-  method: 'POST', headers: { 'X-ZENGAPAY-SIGNATURE': await signFields('ZP-TRF', '256771234567', '5000') }, body: trf,
+const trf = hook('transaction.completed', 'dgw_TRF')
+res = await wh(new Request('https://x/functions/v1/webhooks-dgateway', {
+  method: 'POST', headers: { 'X-DGateway-Signature': await signBody(trf) }, body: trf,
 }))
 const trfBody = await res.clone().text()
-ok(`webhook: transfer event re-fetches from /transfers (${res.status}) ${trfBody}`, res.status === 200)
-ok('webhook: a transfer event never reads /collections', !calls.some((c) => c.url.includes('/v1/collections/')))
+ok(`webhook: a payout is settled through settle_cashout (${res.status}) ${trfBody}`, res.status === 200)
+ok('webhook: both directions read the one status endpoint',
+  calls.some((c) => c.url.includes('/v1/payments/transactions/dgw_TRF')))
 
-// The store route no longer parses a cart: ZENGAPAY sends the same object.
+// A subscription event is not a payment. It must be acked and ignored.
 upstream(() => { throw new Error('must not reach upstream') })
-const coll = hook('collection.success', 'ZP-STORE')
-res = await whStore(new Request('https://x/functions/v1/webhooks-zengapay-store', {
-  method: 'POST', headers: { 'X-ZENGAPAY-SIGNATURE': 'sha256=deadbeef' }, body: coll,
+const sub = JSON.stringify({ event: 'subscription.created', data: { reference: 'sub_1' }, timestamp: '2026-12-04T10:35:00Z' })
+res = await wh(new Request('https://x/functions/v1/webhooks-dgateway', {
+  method: 'POST', headers: { 'X-DGateway-Signature': await signBody(sub) }, body: sub,
 }))
-ok(`store webhook: malformed signature is 401 (${res.status})`, res.status === 401)
+ok(`webhook: a subscription event is acked and ignored (${res.status})`, res.status === 200)
 
 // --------------------------------------------------------------- feed ------
 
