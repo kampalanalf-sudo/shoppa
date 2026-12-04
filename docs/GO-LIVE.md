@@ -9,7 +9,7 @@ for the next.
 > lockdown are verified against the live database.
 >
 > Still outstanding: Vercel env vars (step 4), Google OAuth credentials (step 2),
-> your admin flag (step 5). No real DGateway call has ever succeeded, so step 7
+> your admin flag (step 5). No real ZENGAPAY call has ever succeeded, so step 7
 > is not optional.
 
 ---
@@ -204,55 +204,267 @@ under Authentication → Settings → SMTP.
 
 ---
 
-## 3. DGateway settings — this is the part you asked about
+## 3. ZENGAPAY settings — this is the part you asked about
 
-DGateway → **My Apps → Settings**, and the FloatBet product.
+ZENGAPAY Dashboard → **Account Settings → Developer Settings**.
 
-### 3a. App-level settings
-
-| Field | Value |
-|---|---|
-| **Webhook URL** | `https://shoppa-sigma.vercel.app/api/webhooks/dgateway-store` |
-| **API key** | the `dgw_live_…` key — copy it once, it goes into Vercel in step 4 |
-
-⚠️ Note `/dgateway-store`, **not** `/dgateway`. The plain `/dgateway` path expects
-the flat API payload (`{reference, status}`) and will return **404** on a hosted
-store cart, which means **no credit and no error the buyer can see**.
-
-If DGateway only offers one webhook field per app rather than per product, set it
-to `/api/webhooks/dgateway-store`. The floatbet product is the only one using
-this store.
-
-### 3b. Success / return URL
+### 3a. Webhook
 
 | Field | Value |
 |---|---|
-| **Success redirect** | `https://shoppa-sigma.vercel.app/#topup-success` |
+| **Webhook URL** | `https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/webhooks-zengapay` |
+| **Secret Hash** | a long random string — put the same value in `ZENGAPAY_WEBHOOK_SECRET` |
+| **Enable webhooks** | on |
 
-This is **cosmetic**. It is not a security boundary and nothing credits on it.
-If DGateway has no such field, skip it — the webhook still credits and the player
-can reach `#topup-success` any time.
+The URL must be `https`, publicly reachable, and answer `200`/`201`/`202`. It is
+set **here, once** — ZENGAPAY does not take a callback URL per request, so
+nothing in the code can register it for you.
 
-### 3c. The FloatBet deposit product
+⚠️ If this points at the old `shoppa-sigma.vercel.app/api/webhooks/…` path,
+payments will be taken and **nothing will credit**. That is the single
+most expensive misconfiguration on this page.
+
+### 3a-bis. Turning deposits on, in order
+
+Nothing here is optional and the order matters: setting the token before the
+webhook URL exists takes real money that nothing will ever credit.
+
+```bash
+# 1. The webhook must already be registered (3a) and pointing at the EDGE
+#    FUNCTION, not the retired Vercel path:
+#      https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/webhooks-zengapay
+
+# 2. Secrets. ZENGAPAY_API_TOKEN is the only one that unblocks the UI;
+#    the webhook secret is what makes a credit possible at all.
+supabase secrets set --project-ref dtroufrfavmjldtlprpn \
+  ZENGAPAY_API_URL=https://api.zengapay.com/v1 \
+  ZENGAPAY_API_TOKEN=ZPYPUBK-... \
+  ZENGAPAY_WEBHOOK_SECRET=... \
+  APP_URL=https://floatbet.space
+```
+
+```bash
+# 3. The functions read secrets at module load, so redeploy them. This is the
+#    step everyone forgets; the old isolate keeps answering 503.
+gh workflow run deploy-functions.yml -f functions=pay,webhooks-zengapay,admin-ops
+```
+
+4. **Verify before telling anyone it works.** Open `#admin/health`. There is now
+   a row *Card & mobile-money deposits* that reads the same helper the payment
+   path uses:
+
+   | Row reads | Meaning |
+   |---|---|
+   | `live, live — collections and checkouts enabled` | deposits are on |
+   | `ZENGAPAY_API_TOKEN is not set…` | step 2 or step 3 did not take |
+   | `…could be taken and never credited` | webhook secret missing — do **not** enable |
+
+   Before this check existed the screen reported eight green rows while every
+   deposit was refused, and a player found it first.
+
+5. **One real minimum deposit, on a real number.** UGX 500 is the minimum. Watch
+   three things, in this order: the number gets a prompt, the webhook returns
+   `202` in the Supabase function logs, and the balance moves in `#admin/players`.
+   If the money leaves the player's phone and the balance does not move, stop and
+   read the logs — that is the webhook URL or the secret, and every further
+   payment makes it worse.
+
+### 3b. API token
 
 | Field | Value |
 |---|---|
-| Store slug | `floatbet` |
-| Product slug | any, e.g. `floatbet-topup` — it is recorded, not matched |
-| Price | **UGX**, whole numbers only (mobile money has no sub-unit) |
-| Currency | `UGX` |
-| Quantity | limit to 1–10 (the webhook rejects anything else) |
+| **API key** | the `ZPYPUBK-…` token from **Settings → API Settings** |
 
-**Critical:** at checkout the buyer must enter **the same email they registered
-with**. That email is the only thing tying the payment to an account. If they
-type a different one, the payment is *parked*, not credited — recoverable from
-the admin queue, but only by a human.
+Sandbox and production tokens are different keys. Using the sandbox token
+against `api.zengapay.com` returns `401` (the error body names the environment),
+and vice versa.
 
-### 3d. Two webhooks, if DGateway requires one per product
+### 3c. IP whitelisting — needed for withdrawals only
 
-If you keep the in-app `/api/collect` rail alive as a fallback, those payments go
-to `/api/webhooks/dgateway` and the store ones to `/api/webhooks/dgateway-store`.
-Both can be registered; they do not conflict.
+| Field | Value |
+|---|---|
+| **Allowed IPs** | Supabase's egress IPs |
+
+**Transfers (payouts), hosted checkout and account reads require the calling IP
+to be whitelisted. Collections do not.** That asymmetry is what makes this fault
+confusing: top-ups keep working perfectly while every withdrawal is refused.
+
+The error looks like a credential problem and is not:
+
+```
+Connection refused from unauthorized IP: 2a05:d01c:76e:790b:... ,
+This IP is NOT unauthorized to access the /transfers endpoint on your account.
+```
+
+Note ZENGAPAY's own wording ("NOT unauthorized"). **The fix is not a new
+token** — rotating a working token changes nothing.
+
+**Allowlisting the address in the message does not work, and this has now been
+proved twice.** Supabase Edge Functions run on distributed infrastructure and
+have *no static egress IP*; Supabase's own documentation says so and recommends
+an outbound proxy instead. Every invocation can leave from a different address.
+
+Two real refusals, one day apart, came from the same /64 but different interface
+addresses:
+
+| Date | Address |
+|---|---|
+| earlier | `2a05:d01c:76e:790b:6ec9:17e9:af8a:6396` |
+| 2026-11-14 | `2a05:d01c:76e:790b:5e8b:372c:178b:c235` |
+
+Same `/64` (`2a05:d01c:76e:790b::/64`), different host. Whitelisting the first
+admitted that address and refused the second. The trap is that the *first* payout
+after a whitelist change succeeds, which reads as "fixed" — and the next one
+fails.
+
+If the provider's form accepts CIDR, allowlisting `2a05:d01c:76e:790b::/64` is a
+reasonable stopgap: it covers the current egress block, and it is exactly the kind
+of window that is itself a risk, so treat it as temporary.
+
+**The durable fix is implemented and needs one secret.** `_shared/zengapay.ts`
+already routes every outbound call through an HTTP CONNECT tunnel when
+`ZENGAPAY_PROXY_URL` is set. To turn payouts on:
+
+1. Put a small always-on box with a fixed public address between Supabase and
+   ZENGAPAY. Anything that speaks HTTP CONNECT works: a $5 VPS running squid or
+   tinyproxy, a container, or a hosted service (Fixie, QuotaGuard).
+2. **Allowlist the PROXY's address at ZENGAPAY**, not the address in the error
+   message. Settings → Developer Settings → IP Address(es).
+3. `supabase secrets set ZENGAPAY_PROXY_URL=http://user:pass@HOST:PORT`
+4. Redeploy the edge functions, then check the admin health screen: the
+   *Withdrawals (payout IP whitelist)* row reads from `/v1/account` through the
+   proxy, so a green row means the path payouts actually use is working.
+
+The token never reaches the proxy in the clear — the tunnel carries TLS to
+ZENGAPAY end to end, and the proxy only sees the CONNECT target and ciphertext.
+SOCKS is not supported and is refused explicitly rather than half-working.
+
+Until the secret is set, deposits still work and payouts are refused with a
+message that says so. The health screen distinguishes the two cases.
+
+The admin health screen still reads `/v1/account` (whitelisted identically to
+`/v1/transfers`) and reports **Withdrawals (payout IP whitelist)**. Because the
+egress address moves, a green result is evidence that *this* invocation's address
+was allowed, not that the next one will be. A deposit succeeding is not evidence
+at all, because collections are not whitelisted.
+
+### 3c-bis. Taking deposits while ZENGAPAY is down — the MTN merchant code
+
+The gateway refuses this server's egress address (3c). A proxy is the durable fix
+and is not in place yet, so the collection rail is a **merchant code** instead.
+
+| What | Where |
+|---|---|
+| Merchant code | `19183723` (MTN) |
+| Read by the app from | `gaming_settings.merchant_pay_code` |
+| Turn the route off | `update gaming_settings set merchant_pay_enabled = false;` |
+| Operator queue | `https://floatbet.space/#admin/deposits` |
+
+**A merchant payment has no callback.** Nothing tells the server money arrived.
+So no deposit is credited automatically, ever — an operator reads the MTN
+statement, finds the player's 8-character reference, and releases it from
+`#admin/deposits`. This is not a temporary gap to be optimised away: crediting on
+the player's word is an unlimited money printer.
+
+The daily loop:
+
+1. The player taps **Deposit → Pay MTN code**, enters an amount, and gets a
+   reference like `K7QP2M4X`. The screen tells them to quote it as the payment
+   reason.
+2. They dial `*165#` → Pay merchant → `19183723` → amount → the reference.
+3. The operator opens `#admin/deposits`, matches the reference on the statement,
+   types **the MTN transaction id** and **the amount actually sent**, and credits.
+   The player's screen flips on its own within ten seconds.
+
+Guard rails, and why each one exists:
+
+* **The MTN transaction id is required.** Without it a credit can never be
+  audited against a statement. The database refuses a credit that has none.
+* **One transaction id, one account.** A unique index rejects a second credit
+  using the same statement line, whichever path tries it.
+* **The amount is the statement's, not the request's.** People round up. The
+  difference between requested and paid is written to the ledger, so a run of
+  over-credits is visible rather than deniable.
+* **A mistake is reversed, not deleted.** Reversal asks for a reason, records
+  how much was recovered, and states any shortfall the player had already played.
+* **The credit function is `service_role` only.** A player cannot reach it; the
+  browser cannot reach it. `admin-ops` calls it after checking `is_admin`.
+
+Minimum is 1,000 UGX, maximum 5,000,000 UGX per payment, two open references per
+player, 72-hour expiry, 10 PX per shilling — the same peg as every other deposit.
+
+**Before switching the gateway back on**, leave this route enabled for a few days
+alongside it. Two rails that both work is the correct end state for a market
+where mobile money fails often; one rail that works is a single point of failure.
+
+### 3c-ter. The SMS relay — the secret, and where each half goes
+
+There is **no secret to look up**. `SMS_RELAY_SECRET` is a password you invent,
+and it is the only thing standing between the internet and the credits path, so
+it must be long and random. It lives in two places, and both must match exactly:
+
+| Where | What it is | How it gets there |
+|---|---|---|
+| Supabase, the `sms-relay` function | an Edge Function secret | dashboard → **Edge Functions → Secrets**, or `supabase secrets set` |
+| The phone in the shop | a field in the relay app's settings | typed once when the relay app is set up |
+
+Generate one with:
+
+```bash
+openssl rand -hex 32
+```
+
+That prints 64 hex characters. Use the whole thing — a short or human-typed
+secret is the whole vulnerability, because there is no rate limit that saves you
+if someone can guess the key.
+
+```bash
+supabase secrets set --project-ref dtroufrfavmjldtlprpn \
+  SMS_RELAY_SECRET=<the 64 characters>
+```
+
+**The failure modes, and what each looks like:**
+
+| Symptom | Meaning |
+|---|---|
+| `503 relay is not configured` | `SMS_RELAY_SECRET` is not set. Nothing is accepted, which is correct — it fails closed. |
+| `401 bad signature` | the phone's copy and Supabase's copy differ. Re-paste both. |
+| `401 stale or invalid timestamp` | the phone's clock is more than five minutes out. Fix the phone's time. |
+| `401 missing relay headers` | the relay app is not the version that signs requests. |
+
+**Two rules that matter more than they look:**
+
+1. **Do not reuse this secret anywhere.** It is not the ZENGAPAY secret, not a
+   Supabase key. If it leaks, someone can post payments to the relay — though
+   they still cannot invent money, because every message is parsed here and
+   credited against a unique MTN transaction id.
+2. **Rotating it stops the phone silently, and that is fine.** Change it in both
+   places; until both match, every message is refused and nothing is lost,
+   because refusals are not recorded as payments. The messages stay on the phone.
+
+**Getting the phone's half.** The relay is a separate Android app, built by
+`android-relay.yml` and published to:
+
+```
+https://github.com/kampalanalf-sudo/shoppa/releases/tag/relay-latest
+```
+
+It is a different Gradle project from the player app, with a different
+`applicationId`, and it is the only one of the two that listens for SMS. Setup steps
+are in `docs/SMS-RELAY.md`.
+
+Until a phone is running it, the edge function is deployed and dormant: it accepts
+nothing because nothing signs for it.
+
+### 3d. No store product, no per-product email matching
+
+ZENGAPAY has no hosted-store cart. Two consequences, both simplifications:
+
+* There is no store slug to configure and no "buyer must use their account
+  email" rule — the player is signed in when they top up, and the order is keyed
+  on their own `order_id`, so the weaker email-matching path is no longer used.
+* Hosted checkout, if enabled, is created per-session from the server
+  (`/v1/checkout/sessions`) and returns to `APP_URL`. Nothing to configure.
 
 ---
 
@@ -272,27 +484,32 @@ Both can be registered; they do not conflict.
   Protection (SSO), and only custom domains are exempt. Removing it makes
   production private again.
 
-Set these in **Project → Settings → Environment Variables**, for
-**Production + Preview**:
+These are **Supabase Edge Function secrets**, not Vercel env vars — the `/api`
+routes are Edge Functions now (`pay`, `admin-ops`, …). Set them with:
+
+```bash
+supabase secrets set --project-ref dtroufrfavmjldtlprpn ZENGAPAY_API_TOKEN=… …
+```
+
+or Dashboard → **Edge Functions → Secrets**. The two `VITE_` values are build
+variables and belong in the Pages workflow instead (see the table note).
 
 | Key | Value | Notes |
 |---|---|---|
-| `DGATEWAY_API_URL` | `https://dgatewayapi.desispay.com` | |
-| `DGATEWAY_API_KEY` | `dgw_live_…` | **sensitive**, server only |
-| `DGATEWAY_WEBHOOK_SECRET` | from DGateway | **required in live mode** — without it every collect/disburse returns 503 `WEBHOOK_SECRET_MISSING` and charges nothing |
-| `DGATEWAY_STORE_SLUG` | `floatbet` | rejects payments from another shop |
-| `APP_URL` | `https://shoppa-sigma.vercel.app` | builds the `callback_url` |
+| `ZENGAPAY_API_URL` | `https://api.zengapay.com/v1` | sandbox: `https://api.sandbox.zengapay.com/v1` |
+| `ZENGAPAY_API_TOKEN` | `ZPYPUBK-…` | **sensitive**, server only |
+| `ZENGAPAY_WEBHOOK_SECRET` | the Secret Hash | **required in live mode** — without it every collect/disburse/checkout returns 503 `WEBHOOK_SECRET_MISSING` and charges nothing |
+| `APP_URL` | `https://floatbet.space` | builds checkout return URLs. **Must be the domain players use** — the wrong host returns a paid checkout to a site that does not exist |
 | `SUPABASE_URL` | `https://dtroufrfavmjldtlprpn.supabase.co` | |
 | `SUPABASE_SERVICE_ROLE_KEY` | service_role key | **sensitive**, server only |
 | `VITE_SUPABASE_URL` | `https://dtroufrfavmjldtlprpn.supabase.co` | public, shipped to browser |
 | `VITE_SUPABASE_ANON_KEY` | anon key | public, shipped to browser |
-| `VITE_DGATEWAY_STORE_URL` | `https://dgatewayadmin.desispay.com/store/shop/floatbet?products` | public URL only, no key. Set to `off` to use the in-app rail |
 
 **Rules that are not negotiable:**
 
 1. Anything secret gets **no** `VITE_` prefix. A `VITE_` variable is compiled into
    the JavaScript bundle and readable by anyone.
-2. `DGATEWAY_API_KEY` and `SUPABASE_SERVICE_ROLE_KEY` go in as **Sensitive**.
+2. `ZENGAPAY_API_TOKEN` and `SUPABASE_SERVICE_ROLE_KEY` go in as **Sensitive**.
 3. After adding variables, **redeploy**. Existing deployments keep the old env.
 
 **Automated helper.**
@@ -369,7 +586,7 @@ for T in production preview; do
   printf %s "$ANON"                             | vercel env add VITE_SUPABASE_ANON_KEY      $T --force
   printf %s "https://$PROJECT_REF.supabase.co" | vercel env add SUPABASE_URL                $T --force
   printf %s "$SITE"                             | vercel env add APP_URL                     $T --force
-  printf %s "off"                               | vercel env add VITE_DGATEWAY_STORE_URL     $T --force
+  printf %s "https://api.zengapay.com/v1"       | vercel env add ZENGAPAY_API_URL            $T --force
 done
 
 vercel env add SUPABASE_SERVICE_ROLE_KEY production   # paste, mark sensitive
@@ -398,7 +615,8 @@ update profiles set is_admin = true where id = (
 );
 ```
 
-Then open `https://shoppa-sigma.vercel.app/#admin/parked`.
+Then open `https://floatbet.space/#admin/parked` (parked gateway payments) or
+`https://floatbet.space/#admin/deposits` (the merchant-code queue).
 
 Verify it took:
 
@@ -458,7 +676,7 @@ For 500 UGX you should see **5,000 PX** (10 PX = 1 UGX).
 
 ## 8. What "parked" means, and what to do
 
-A payment lands in `#admin/parked` when DGateway confirmed the money but the
+A payment lands in `#admin/parked` when ZENGAPAY confirmed the money but the
 checkout email matched zero or several accounts.
 
 | `parked_reason` | Meaning | Action |

@@ -11,21 +11,32 @@ import { PlayBar } from '../components/PlayBar'
 import { buildGrid, resolve, type Grid, type SlotConfig, type SlotOutcome } from '../lib/slots/engine'
 import { spinPlan } from '../lib/reels'
 import { Celebration, celebrationSound, FreeSpinHud } from '../components/Celebration'
+import { MIN_BET } from '../lib/currency'
+import { freeSpinCounter, startFreeSpin, settleFreeSpin } from '../lib/play'
 
 type Props = { config: SlotConfig; id: GameId; onBack: () => void; onFair: () => void }
 
 export function EngineSlot({ config, id, onBack, onFair }: Props) {
   const game = gameById(id)!
-  const { placeBet, settleBet, nextFloats, balance, toast, sound, flashLoss } = useStore()
+  const { placeBet, settleBet, balance, toast, sound, flashLoss, mode, playGame, syncBalance } = useStore()
 
-  const [bet, setBet] = useState(1000)
+  const [bet, setBet] = useState(MIN_BET)
   const [grid, setGrid] = useState<Grid | null>(null)
   const [spinning, setSpinning] = useState(false)
   const [outcome, setOutcome] = useState<SlotOutcome | null>(null)
   const [winCells, setWinCells] = useState<Set<string>>(new Set())
   const [glow, setGlow] = useState<'none' | 'win' | 'omen' | 'free'>('none')
+  /*
+   * The free-spin counter is the DATABASE's, not this component's.
+   *
+   * It used to be `useState(0)` here, which is why ten awarded spins vanished on
+   * refresh: nothing outside one tab's memory had ever heard of them. 0034 made
+   * them rows, and this reads the rows. `freeSpins` is now a mirror, refreshed
+   * after every award, every play and on mount.
+   */
   const [freeSpins, setFreeSpins] = useState(0)
   const [freeTotal, setFreeTotal] = useState(0)
+  const [freeSpinBatch, setFreeSpinBatch] = useState<string | null>(null)
   const freeWon = useRef(0)
   const [autoplay, setAutoplay] = useState(0)
   const [history, setHistory] = useState<number[]>([])
@@ -45,6 +56,24 @@ export function EngineSlot({ config, id, onBack, onFair }: Props) {
 
   const safe = (fn: () => void) => { try { fn() } catch { /* audio best-effort */ } }
 
+  /**
+   * Read the authoritative counter.
+   *
+   * Called on mount — which is what makes a reload restore the spins instead of
+   * erasing them — and after anything that changes them.
+   */
+  const syncFreeSpins = useCallback(async () => {
+    try {
+      const c = await freeSpinCounter(id)
+      setFreeSpins(c.remaining)
+      if (c.remaining === 0 && c.awarded > 0) setFreeTotal(0)
+    } catch {
+      /* a missing counter is not worth an error card on a game screen */
+    }
+  }, [id])
+
+  useEffect(() => { void syncFreeSpins() }, [syncFreeSpins])
+
   const spin = useCallback(async () => {
     if (spinning) return
     const free = freeSpins > 0
@@ -56,7 +85,12 @@ export function EngineSlot({ config, id, onBack, onFair }: Props) {
       }
       if (!placeBet(id, bet)) return
     } else {
-      setFreeSpins((n) => n - 1)
+      /*
+       * DO NOT DECREMENT HERE. That is what the old code did — before a single
+       * await — so a spin that failed was gone, and a refresh erased the rest.
+       * The database consumes it in `startFreeSpin` below, under a row lock, and
+       * gives it back if resolving it fails.
+       */
     }
 
     safe(() => sfx.spinStart())
@@ -65,9 +99,122 @@ export function EngineSlot({ config, id, onBack, onFair }: Props) {
     setGlow('none')
     setWinCells(new Set())
 
-    const floats = await nextFloats(config.reels * config.rows)
-    const g = buildGrid(config, floats)
-    const out = resolve(config, g)
+    /*
+     * A PAID spin is decided by the server: it returns the grid and the
+     * multiplier together, so the drums land on symbols that have already been
+     * paid. Free spins keep the local path — they are extra spins on a round
+     * that was already settled.
+     */
+    let out: ReturnType<typeof resolve>
+    let serverMult: number | null = null
+    if (!free && mode === 'real') {
+      /*
+       * A refusal here used to leave the button on "Spinning…" for good.
+       *
+       * `setSpinning(true)` has already run and the only code that clears it is
+       * the animation callback further down — so any throw between the two (no
+       * session, the server declining the stake, an open round elsewhere, a
+       * dropped request) disabled the button and the game until a reload. The
+       * player saw a spin that never happened and could not try again. The other
+       * arcade games have always wrapped this step; these two did not.
+       */
+      let settled: Awaited<ReturnType<typeof playGame>>
+      try {
+        settled = await playGame(id, bet, {})
+      } catch (e) {
+        setSpinning(false)
+        toast({ kind: 'error', title: 'Spin refused', body: (e as Error).message })
+        return
+      }
+      const rows = JSON.parse(String(settled.payload.grid ?? '[]')) as string[][]
+      // A wrong-sized grid throws later, inside an animation callback, and
+      // leaves the button on "Spinning…" for good. Check it here.
+      if (rows.length !== config.reels || rows.some((reel) => reel.length !== config.rows)) {
+        toast({ kind: 'error', title: 'Spin refused', body: 'The server returned an unexpected reel shape.' })
+        setSpinning(false)
+        return
+      }
+      const g = rows.map((reel: string[], r: number) => reel.map((sym: string, row: number) => ({ id: sym, reel: r, row })))
+      out = resolve(config, g)
+      serverMult = settled.multiplier
+      // `resolve` on the server's own grid must reproduce the paid multiplier;
+      // if it ever disagrees, trust the server and say so rather than pay twice.
+      const paidMult = serverMult
+      if (Math.abs(out.totalMultiplier - paidMult) > 0.011) {
+        toast({
+          kind: 'error',
+          title: 'Payout mismatch',
+          body: `The board reads ${out.totalMultiplier}×, the server paid ${paidMult}×. The server is authoritative.`,
+        })
+      }
+    } else {
+      /*
+       * A FREE SPIN IS SETTLED BY THE SERVER TOO.
+       *
+       * It used to resolve locally and call `settleBet`, which refuses a
+       * client-side settle in real mode and returns 0 — so free spins paid the
+       * wallet nothing, silently, with a console.error nobody reads. The server
+       * derives the multiplier from the secret seed and `settle_free_spin` pays
+       * it, capped and float-scaled exactly like a paid round.
+       *
+       * The whole branch is wrapped. There was no try/catch here before: any
+       * throw left `spinning === true` for good, and the button is disabled while
+       * `spinning || freeSpins > 0` — so the machine stopped accepting spins AND
+       * still showed a counter. That is exactly "they aren't working".
+       */
+      let settled: Awaited<ReturnType<typeof startFreeSpin>>
+      try {
+        settled = await startFreeSpin(id)
+      } catch (e) {
+        setSpinning(false)
+        // The database did not consume anything it could not deliver, so the
+        // counter is still right; re-read it in case a reload happened mid-spin.
+        await syncFreeSpins()
+        toast({ kind: 'error', title: 'Free spin refused', body: (e as Error).message })
+        return
+      }
+
+      setFreeSpinBatch(settled.batch)
+      setFreeSpins(settled.remaining)
+
+      const rows = settled.grid
+      if (
+        !Array.isArray(rows) ||
+        rows.length !== config.reels ||
+        rows.some((reel) => !Array.isArray(reel) || reel.length !== config.rows)
+      ) {
+        setSpinning(false)
+        await syncFreeSpins()
+        toast({ kind: 'error', title: 'Free spin refused', body: 'The server returned an unexpected reel shape.' })
+        return
+      }
+
+      const g = rows.map((reel: string[], r: number) => reel.map((sym: string, row: number) => ({ id: sym, reel: r, row })))
+      out = resolve(config, g)
+
+      // Pay it, on the server, before the drums have finished landing.
+      try {
+        const paid = await settleFreeSpin({ game: id, batch: settled.batch, round: Number(settled.round) })
+        freeWon.current += Number(paid.payout ?? 0)
+        setFreeSpins(Number(paid.remaining ?? settled.remaining))
+        if (paid.capped) {
+          toast({
+            kind: 'success',
+            title: 'Capped at the table limit',
+            body: `A free spin this size pays at most ${money(Number(paid.cap_px ?? 0))}.`,
+          })
+        }
+        syncBalance()
+      } catch (e) {
+        // The spin was consumed and the outcome is already determined. Tell the
+        // player the truth rather than pretending it paid nothing.
+        toast({
+          kind: 'error',
+          title: 'Free spin not credited',
+          body: `${(e as Error).message} Support can see the batch ${settled.batch}.`,
+        })
+      }
+    }
 
     const payout = Math.round(bet * out.totalMultiplier * 100) / 100
     const detail = out.fine > 0
@@ -111,11 +258,20 @@ export function EngineSlot({ config, id, onBack, onFair }: Props) {
         toast({
           kind: 'error',
           title: 'Faith appeared',
-          body: `${out.omenCount} witch symbols — fined ${out.fine}× (${money(bet * out.fine)} PX).`,
+          body: `${out.omenCount} witch symbols — fined ${out.fine}× ($UGX {money(bet * out.fine)}).`,
         })
       } else if (out.triggered) {
         setGlow('free')
-        setFreeSpins((n) => n + out.freeSpins)
+        /*
+         * The award is the DATABASE's, not this component's.
+         *
+         * The old line here was `setFreeSpins(n => n + out.freeSpins)` — the
+         * spins existed only in this tab. `syncFreeSpins()` reads the real
+         * counter, and the edge function wrote the award in the same request that
+         * resolved this spin, so what the player is told and what the database
+         * holds cannot disagree.
+         */
+        void syncFreeSpins()
         setFreeTotal((n) => n + out.freeSpins)
         safe(() => sfx.scatter())
         setParty({
@@ -151,7 +307,18 @@ export function EngineSlot({ config, id, onBack, onFair }: Props) {
       // A full celebration card is already covering the win: suppress the
       // global flash so two confetti layers do not stack.
       const celebrating = out.triggered || (out.fine === 0 && out.totalMultiplier >= 8)
-      settleBet({
+      /*
+       * A real-money spin was already credited by the server; settling again here
+       * would be the money printer.
+       *
+       * The gate used to be `serverMult === null`, which was true on the FREE
+       * path as well — so every free spin called this, `settleBet` refused it
+       * because the mode is real, and the winnings were dropped with a
+       * console.error. The condition that actually matters is the mode: demo play
+       * settles locally because there is no server-side money, and real play does
+       * not settle here at all, free spin or paid.
+       */
+      if (mode !== 'real' && serverMult === null) settleBet({
         game: id,
         wager: free ? 0 : bet,
         multiplier: out.totalMultiplier,
@@ -159,7 +326,7 @@ export function EngineSlot({ config, id, onBack, onFair }: Props) {
         silent: celebrating,
       })
     }, plan.totalMs)
-  }, [spinning, freeSpins, bet, balance, placeBet, id, config, nextFloats, settleBet, toast, flashLoss])
+  }, [spinning, freeSpins, bet, balance, placeBet, id, config, settleBet, toast, flashLoss, syncBalance, syncFreeSpins])
 
   // Round over: celebrate the total.
   useEffect(() => {
@@ -294,9 +461,9 @@ export function EngineSlot({ config, id, onBack, onFair }: Props) {
         >
           <p className="text-[11.5px] font-bold">
             {outcome.fine > 0
-              ? `Faith fined you ${outcome.fine}× — ${money(bet * outcome.fine)} PX`
+              ? `Faith fined you ${outcome.fine}× — $UGX {money(bet * outcome.fine)}`
               : outcome.totalMultiplier > 0
-                ? `You won ${money(bet * outcome.totalMultiplier)} PX · ${outcome.totalMultiplier}×`
+                ? `You won $UGX {money(bet * outcome.totalMultiplier)} · ${outcome.totalMultiplier}×`
                 : 'No win this spin'}
           </p>
         </div>
@@ -305,7 +472,21 @@ export function EngineSlot({ config, id, onBack, onFair }: Props) {
       {/* feature strips */}
       <div className="mx-auto mt-3 grid max-w-[760px] grid-cols-2 gap-2">
         <div className="flex items-center gap-2.5 rounded-xl border border-white/[0.07] bg-gradient-to-r from-neon-lime/[0.10] to-transparent p-2.5">
-          <span className="text-[18px]">{config.symbols.find((s) => s.id === config.wild)?.glyph ?? '📦'}</span>
+          {/* The Wild is the face of the game — show the face. */}
+          {(() => {
+            const wild = config.symbols.find((s) => s.id === config.wild)
+            return wild?.art ? (
+              <img
+                src={wild.art}
+                alt=""
+                width={30}
+                height={30}
+                className="h-[30px] w-[30px] shrink-0 rounded-md object-cover ring-1 ring-neon-lime/30"
+              />
+            ) : (
+              <span className="text-[18px]">{wild?.glyph ?? '📦'}</span>
+            )
+          })()}
           <div className="min-w-0">
             <p className="truncate text-[11.5px] font-bold text-white">
               {config.symbols.find((s) => s.id === config.wild)?.name ?? 'Wild'}
@@ -346,7 +527,22 @@ export function EngineSlot({ config, id, onBack, onFair }: Props) {
           {payRows.map((s) => (
             <div key={s.id} className="flex items-center justify-between gap-2 text-[10.5px]">
               <span className="flex min-w-0 items-center gap-1.5">
-                <span className="text-[13px]">{s.glyph}</span>
+                {/* The portrait, not the emoji. This paytable is the one place a
+                    player can see what each character looks like; showing a
+                    glyph here meant the art was only ever visible mid-spin. */}
+                {s.art ? (
+                  <img
+                    src={s.art}
+                    alt=""
+                    width={22}
+                    height={22}
+                    loading="lazy"
+                    decoding="async"
+                    className="h-[22px] w-[22px] shrink-0 rounded-[5px] object-cover ring-1 ring-white/10"
+                  />
+                ) : (
+                  <span className="w-[22px] shrink-0 text-center text-[13px]">{s.glyph}</span>
+                )}
                 <span className="truncate text-slate-400">{s.name.replace(/ \(.*\)/, '')}</span>
               </span>
               <span className="num shrink-0 text-slate-300">
@@ -358,7 +554,7 @@ export function EngineSlot({ config, id, onBack, onFair }: Props) {
       </div>
 
       <p className="mt-2 text-center text-[9.5px] text-slate-600">
-        Space to spin · Characters are fictional · 18+ · Play responsibly
+        Space to spin · Characters are fictional · 25+ · Play responsibly
       </p>
     </GameShell>
   )

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Kept distinct from the player app's name so nobody confuses the two on a
+         home screen, and so a support call never starts with "the app". -->
+    <string name="app_name">FloatBet Relay</string>
+</resources>

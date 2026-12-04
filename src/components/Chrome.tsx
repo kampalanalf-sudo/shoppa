@@ -1,18 +1,96 @@
 import React, { useEffect, useMemo, useState } from 'react'
-import { GAMES, LIVE_WINS } from '../lib/games'
+import { GAMES, gameById } from '../lib/games'
+import { useLiveWins } from '../lib/liveWins'
 import { compact, money, mult, shortHash, timeAgo } from '../lib/format'
 import type { GameId } from '../lib/types'
 import { useStore } from '../lib/store'
+import { ModeSwitch } from './ModeBadge'
+import { DAILY_BONUS_UGX } from '../lib/currency'
 import {
   IconBolt, IconChat, IconCheck, IconChevronDown, IconClose, IconCopy, IconEye, IconEyeOff, IconGift,
   IconHistory, IconHome, IconLive, IconMenu, IconMuted, IconSearch, IconShield, IconSpade, IconTrophy,
   IconVolume, IconWallet, IconDiamond, IconInfo, IconGrid, IconGamepad,
-  IconBall, IconKey, IconLogout, IconUser,
+  IconBall, IconKey, IconLogout, IconUser, IconBell,
 } from './Icons'
+import { myUnreadCount } from '../pages/Messages'
 import { CoinRain, Confetti, CountUp } from './Celebration'
 import { useAuth } from '../lib/auth'
 
 /* ------------------------------------------------------------------ Header */
+
+/**
+ * The message bell.
+ *
+ * IT FLASHES ONLY WHEN THERE IS SOMETHING TO SEE
+ *
+ * A badge that is always present trains people to ignore it. A bell that is quiet
+ * until a message arrives is a signal; one that animates on every page load is
+ * decoration. So the animation is tied to `unread > 0` and stops the moment the
+ * count reaches zero.
+ *
+ * IT DOES NOT POLL HARD
+ *
+ * Every 30 seconds, and only when the tab is visible. This is a message badge,
+ * not a live price — a request every second would cost more in battery and
+ * database load than the feature is worth, and the count is also refreshed on
+ * navigation. When a push channel exists this can become an event instead of a
+ * timer, and the surface will not have to change.
+ *
+ * RESPECTS REDUCED MOTION
+ *
+ * `animate-pulse` is suppressed under `motion-reduce`, and the dot is still
+ * visible — the count is the information, the pulsing is emphasis.
+ */
+function MessageBell({ onClick }: { onClick: () => void }) {
+  const [unread, setUnread] = useState(0)
+
+  useEffect(() => {
+    let live = true
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const tick = async () => {
+      if (document.visibilityState === 'visible') {
+        const n = await myUnreadCount()
+        // A failed call returns 0; if it stayed 0 the badge would vanish on a
+        // flaky network even though messages are waiting. Guard the transition:
+        // only a successful zero clears an existing count.
+        if (live) setUnread((cur) => (n > 0 ? n : cur === 0 ? 0 : cur))
+      }
+      if (live) timer = setTimeout(() => void tick(), 30_000)
+    }
+
+    void tick()
+    const onVisible = () => { if (document.visibilityState === 'visible') void tick() }
+    document.addEventListener('visibilitychange', onVisible)
+
+    return () => {
+      live = false
+      if (timer) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [])
+
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={unread > 0 ? `${unread} unread messages` : 'Messages'}
+      className="relative grid h-9 w-9 place-items-center rounded-full text-slate-400 transition hover:bg-white/5 hover:text-white"
+    >
+      <IconBell size={18} />
+      {unread > 0 && (
+        <>
+          {/* The halo behind the icon is what flashes; the badge itself stays still. */}
+          <span className="pointer-events-none absolute inset-0 animate-ping rounded-full bg-neon-lime/20 motion-reduce:animate-none" />
+          <span className="absolute -right-0.5 -top-0.5 grid h-4 min-w-[16px] place-items-center rounded-full bg-rose-500 px-1 text-[9px] font-black leading-none text-white">
+            {unread > 9 ? '9+' : unread}
+          </span>
+        </>
+      )}
+    </button>
+  )
+}
+
 
 type NavView =
   | 'home'
@@ -22,6 +100,10 @@ type NavView =
   | 'sportsbook'
   | 'auth'
   | 'topup'
+  | 'float'
+  | 'floatpay'
+  | 'referral'
+  | 'messages'
 
 type HeaderProps = {
   view: NavView
@@ -30,7 +112,7 @@ type HeaderProps = {
 }
 
 export function Header({ view, onNavigate, onSearch }: HeaderProps) {
-  const { balance, balanceHidden, toggleBalanceHidden, setWalletOpen, setHistoryOpen, setFairOpen, setRewardsOpen, sound, toggleSound, username, bets, toast } = useStore()
+  const { balanceHidden, toggleBalanceHidden, setWalletOpen, setHistoryOpen, setFairOpen, sound, toggleSound, username, bets, toast, mode, playBalance } = useStore()
   // The account menu needs the real identity, not the local store's handle: the
   // store starts empty on a fresh device even when the player is signed in.
   const { user, profile, configured, signOut, dailyPxAwarded } = useAuth()
@@ -52,14 +134,21 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
 
   return (
     <header className="fb-header sticky top-0 z-40 border-b border-white/[0.06] glass">
-      <div className="mx-auto flex h-[62px] max-w-[1500px] items-center gap-2 px-3 sm:gap-4 sm:px-5">
+      {/* 74px, not 62px: the mark got bigger and a bigger mark in a bar that did
+          not grow reads as cramped rather than prominent. Nine of those pixels
+          go to the logo, the rest to the air around it. */}
+      <div className="mx-auto flex h-[74px] max-w-[1500px] items-center gap-2 px-3 sm:gap-4 sm:px-5">
         <button
           type="button"
           onClick={() => onNavigate('home')}
-          className="group flex shrink-0 items-center gap-2.5"
+          className="group flex shrink-0 items-center gap-3 sm:gap-3.5"
           aria-label="FloatBet Gaming home"
         >
-          <Logo size={32} />
+          {/* The die is the brand, so it is sized where it actually reads. On a
+              phone it stays 46px -- big enough to be unmistakable, small enough
+              to leave the wordmark room on a 360px screen. */}
+          <Logo size={46} className="sm:!hidden" />
+          <Logo size={54} className="!hidden sm:!block" />
           <span className="block">
             <Wordmark size="sm" className="!gap-1.5 sm:!gap-2" />
           </span>
@@ -73,7 +162,6 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
           <NavItem active={view === 'sportsbook'} onClick={() => onNavigate('sportsbook')} icon={<IconBall size={17} />}>Sports</NavItem>
           <NavItem active={view === 'proxicash'} onClick={() => onNavigate('proxicash')} icon={<IconBolt size={17} />}>ProxiCash</NavItem>
           <NavItem onClick={() => setFairOpen(true)} icon={<IconShield size={17} />}>Fairness</NavItem>
-          <NavItem onClick={() => setRewardsOpen(true)} icon={<IconGift size={17} />}>Rewards</NavItem>
           <NavItem onClick={() => setHistoryOpen(true)} icon={<IconTrophy size={17} />}>Leaderboard</NavItem>
         </nav>
 
@@ -88,6 +176,7 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
         </button>
 
         <div className="ml-auto flex items-center gap-1.5 md:ml-0">
+          <MessageBell onClick={() => onNavigate('messages')} />
           <button
             type="button"
             onClick={toggleSound}
@@ -95,15 +184,6 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
             className="hidden h-9 w-9 place-items-center rounded-full text-slate-400 transition hover:bg-white/5 hover:text-white sm:grid"
           >
             {sound ? <IconVolume size={18} /> : <IconMuted size={18} />}
-          </button>
-          <button
-            type="button"
-            onClick={() => setRewardsOpen(true)}
-            aria-label="Rewards and bonuses"
-            className="relative grid h-9 w-9 place-items-center rounded-full text-slate-400 transition hover:bg-white/5 hover:text-gold"
-          >
-            <IconGift size={18} />
-            <span className="absolute right-1 top-1 h-1.5 w-1.5 rounded-full bg-rose-400 ring-2 ring-ink-900" />
           </button>
           <button
             type="button"
@@ -123,8 +203,16 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
               onClick={() => setWalletOpen(true)}
               className="flex items-center gap-1.5 pl-3 pr-2.5 text-[13px] font-bold text-white transition hover:bg-white/[0.06]"
             >
-              <span className="grid h-5 w-5 place-items-center rounded-full bg-gradient-to-br from-neon-lime to-neon-green text-[9px] font-black text-ink-950">PX</span>
-              <span className="num">{balanceHidden ? '••••••' : money(balance)}</span>
+              <span
+                className={`grid h-5 w-5 place-items-center rounded-full text-[8px] font-black text-ink-950 ${
+                  mode === 'free' ? 'bg-amber-400' : 'bg-gradient-to-br from-neon-lime to-neon-green'
+                }`}
+              >
+                {mode === 'free' ? 'F' : 'U'}
+              </span>
+              <span className={`num ${mode === 'free' ? 'text-amber-200' : ''}`}>
+                {balanceHidden ? '••••••' : `UGX ${money(playBalance)}`}
+              </span>
             </button>
             <button
               type="button"
@@ -134,12 +222,19 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
             >
               {balanceHidden ? <IconEyeOff size={14} /> : <IconEye size={14} />}
             </button>
+            {/*
+              * Deposit, always one press away.
+              *
+              * It used to be reachable only through the wallet sheet, which is a
+              * balance readout — a player looking for "add money" had to guess
+              * that the balance itself was the button.
+              */}
             <button
               type="button"
-              onClick={() => setWalletOpen(true)}
+              onClick={() => onNavigate('topup')}
               className="flex items-center gap-1 bg-gradient-to-b from-neon-green to-[#8fdc1f] px-3 text-[12.5px] font-extrabold text-ink-950 transition hover:brightness-105"
             >
-              <IconWallet size={15} /> <span className="hidden sm:inline">Wallet</span>
+              <IconBolt size={15} /> <span className="hidden sm:inline">Deposit</span>
             </button>
           </div>
 
@@ -150,7 +245,7 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
               aria-label="Account menu"
               className="grid h-9 w-9 place-items-center rounded-full bg-gradient-to-br from-neon-violet/80 to-neon-cyan/70 text-[12px] font-black text-ink-950 ring-2 ring-white/10 transition hover:ring-neon-lime/60"
             >
-              {(handle || email || 'PX').slice(0, 2).toUpperCase()}
+              {(handle || email || 'FB').slice(0, 2).toUpperCase()}
             </button>
             {accountOpen && (
               <div className="absolute right-0 top-11 w-64 animate-popIn overflow-hidden rounded-2xl border border-white/10 bg-ink-850 p-1.5 shadow-pop">
@@ -162,24 +257,47 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
                   <p className="truncate text-sm font-semibold text-white">{handle || 'Player'}</p>
                   {email && <p className="truncate text-[11px] text-slate-400">{email}</p>}
                   <p className="num mt-0.5 text-[11px] text-slate-500">
-                    {money(balance)} PX <span className="text-slate-600">· 100 PX = 1 UGX</span>
+                    {mode === 'free' ? (
+                      <>
+                        <span className="text-amber-200">UGX {money(playBalance)}</span>{' '}
+                        <span className="text-amber-200/60">· free play, not real money</span>
+                      </>
+                    ) : (
+                      <>UGX {money(playBalance)} <span className="text-slate-600">· real balance</span></>
+                    )}
                   </p>
+                  <div className="mt-1.5">
+                    <ModeSwitch compact />
+                  </div>
                   {/* The daily bonus is the reason to come back, so it belongs
                       where the balance is, not buried in a notification. */}
-                  <p className="mt-0.5 text-[10.5px] text-emerald-400/80">
-                    {dailyPxAwarded > 0
-                      ? `+${money(dailyPxAwarded)} PX daily bonus credited`
-                      : '15,000 PX daily bonus · already claimed today'}
-                  </p>
+                  {mode === 'real' && (
+                    <p className="mt-0.5 text-[10.5px] text-emerald-400/80">
+                      {dailyPxAwarded > 0
+                        ? `+UGX ${money(dailyPxAwarded)} daily bonus credited`
+                        : `UGX ${money(DAILY_BONUS_UGX)} daily bonus · already claimed today`}
+                    </p>
+                  )}
                 </div>
                 <MenuItem icon={<IconHistory size={15} />} onClick={() => { setHistoryOpen(true); setAccountOpen(false) }}>Bet history</MenuItem>
+                {/* Float is a credit line, so it belongs with the money items and
+                    not in a promo slot: a player should be able to find the terms
+                    again after they have borrowed. */}
+                <MenuItem icon={<IconBolt size={15} />} onClick={() => { setAccountOpen(false); onNavigate('floatpay') }}>
+                  Float Me — pay in &amp; borrow
+                </MenuItem>
+                <MenuItem icon={<IconInfo size={15} />} onClick={() => { setAccountOpen(false); onNavigate('float') }}>
+                  Your float &amp; limit
+                </MenuItem>
+                <MenuItem icon={<IconGift size={15} />} onClick={() => { setAccountOpen(false); onNavigate('referral') }}>
+                  Refer a friend
+                </MenuItem>
                 {configured && (
                   <MenuItem icon={<IconUser size={15} />} onClick={() => { setAccountOpen(false); onNavigate('sportsbook') }}>
                     Sports book
                   </MenuItem>
                 )}
                 <MenuItem icon={<IconShield size={15} />} onClick={() => { setFairOpen(true); setAccountOpen(false) }}>Provably fair</MenuItem>
-                <MenuItem icon={<IconGift size={15} />} onClick={() => { setRewardsOpen(true); setAccountOpen(false) }}>Rewards &amp; bonuses</MenuItem>
                 <MenuItem icon={<IconTrophy size={15} />} onClick={() => { setHistoryOpen(true); setAccountOpen(false) }}>Rank &amp; leaderboard</MenuItem>
 
                 {/* Admin-only entries. is_admin comes from the database via
@@ -191,6 +309,12 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
                     <div className="divider my-1" />
                     <p className="px-3 pt-1 pb-0.5 text-[9.5px] font-bold uppercase tracking-[.16em] text-violet-400/70">Admin</p>
                     <MenuItem
+                      icon={<IconGamepad size={15} />}
+                      onClick={() => { setAccountOpen(false); window.location.hash = 'admin/console' }}
+                    >
+                      Console
+                    </MenuItem>
+                    <MenuItem
                       icon={<IconUser size={15} />}
                       onClick={() => { setAccountOpen(false); window.location.hash = 'admin/players' }}
                     >
@@ -201,6 +325,24 @@ export function Header({ view, onNavigate, onSearch }: HeaderProps) {
                       onClick={() => { setAccountOpen(false); window.location.hash = 'admin/parked' }}
                     >
                       Parked payments
+                    </MenuItem>
+                    <MenuItem
+                      icon={<IconBell size={15} />}
+                      onClick={() => { setAccountOpen(false); window.location.hash = 'admin/sms' }}
+                    >
+                      SMS deposits
+                    </MenuItem>
+                    <MenuItem
+                      icon={<IconChat size={15} />}
+                      onClick={() => { setAccountOpen(false); window.location.hash = 'admin/messages' }}
+                    >
+                      Message players
+                    </MenuItem>
+                    <MenuItem
+                      icon={<IconHistory size={15} />}
+                      onClick={() => { setAccountOpen(false); window.location.hash = 'admin/console' }}
+                    >
+                      Audit log
                     </MenuItem>
                   </>
                 )}
@@ -433,10 +575,13 @@ export function Wordmark({
   showGaming?: boolean
   className?: string
 }) {
+  // Each step up is deliberate. The wordmark is the thing a player reads before
+  // they read anything else, and it was previously the same size as the nav
+  // labels beside it -- which made the brand look like one more menu item.
   const scale = {
-    sm: { word: 'text-[15px] sm:text-[16px]', gaming: 'text-[7.5px] sm:text-[8.5px] tracking-[.24em] sm:tracking-[.26em]' },
-    md: { word: 'text-[17px]', gaming: 'text-[9.5px] tracking-[.28em]' },
-    lg: { word: 'text-[22px]', gaming: 'text-[11px] tracking-[.3em]' },
+    sm: { word: 'text-[19px] sm:text-[22px]', gaming: 'text-[8.5px] sm:text-[10px] tracking-[.24em] sm:tracking-[.26em]' },
+    md: { word: 'text-[22px] sm:text-[26px]', gaming: 'text-[10.5px] sm:text-[11.5px] tracking-[.28em]' },
+    lg: { word: 'text-[28px] sm:text-[34px]', gaming: 'text-[12px] sm:text-[13px] tracking-[.3em]' },
   }[size]
 
   return (
@@ -460,7 +605,34 @@ export function Wordmark({
 /* ------------------------------------------------------------------ Live win ticker */
 
 export function WinTicker() {
-  const rows = useMemo(() => [...LIVE_WINS, ...LIVE_WINS], [])
+  const { wins, loading, failed } = useLiveWins()
+
+  /*
+   * Three honest states, and no fourth.
+   *
+   * This used to loop a hardcoded list of eight invented winners under a pulsing
+   * dot labelled "streaming". It was the most misleading thing on the site, and
+   * several of its rows advertised wins above the 50x cap the settle function
+   * enforces. Now it shows real rows from public.live_wins (0031), or says
+   * plainly that there are none.
+   */
+  if (failed) {
+    return (
+      <div className="border-b border-white/[0.05] bg-ink-900/60 px-4 py-2 text-center text-[11px] text-slate-600">
+        Live wins are unavailable right now.
+      </div>
+    )
+  }
+
+  if (loading || wins.length === 0) {
+    return (
+      <div className="border-b border-white/[0.05] bg-ink-900/60 px-4 py-2 text-center text-[11px] text-slate-600">
+        {loading ? 'Loading wins…' : 'No wins in the last hour yet — the first one will show here.'}
+      </div>
+    )
+  }
+
+  const rows = [...wins, ...wins]
   return (
     <div className="relative overflow-hidden border-b border-white/[0.05] bg-ink-900/60">
       <div className="pointer-events-none absolute inset-y-0 left-0 z-10 w-16 bg-gradient-to-r from-ink-950 to-transparent" />
@@ -469,13 +641,13 @@ export function WinTicker() {
         {rows.map((w, i) => (
           <div key={i} className="flex items-center gap-2 whitespace-nowrap rounded-full border border-white/[0.05] bg-white/[0.02] px-3 py-1">
             <span className="grid h-5 w-5 place-items-center rounded-full bg-gradient-to-br from-neon-cyan/30 to-neon-violet/30 text-[9px] font-black text-white">
-              {w.user.slice(0, 2).toUpperCase()}
+              {w.player.slice(0, 2).toUpperCase()}
             </span>
-            <span className="text-[11px] text-slate-400">{w.user}</span>
+            <span className="text-[11px] text-slate-400">{w.player}</span>
             <span className="text-[11px] text-slate-600">won</span>
-            <span className="num text-[11px] font-bold text-white">{money(w.amount)} PX</span>
-            <span className="num rounded bg-neon-lime/15 px-1.5 py-0.5 text-[10px] font-bold text-neon-lime">{mult(w.mult)}</span>
-            <span className="hidden text-[11px] text-slate-600 sm:inline">on {w.game}</span>
+            <span className="num text-[11px] font-bold text-white">UGX {money(w.payout_px)}</span>
+            <span className="num rounded bg-neon-lime/15 px-1.5 py-0.5 text-[10px] font-bold text-neon-lime">{mult(w.multiplier)}</span>
+            <span className="hidden text-[11px] text-slate-600 sm:inline">on {gameById(w.game)?.name ?? w.game}</span>
           </div>
         ))}
       </div>
@@ -485,109 +657,75 @@ export function WinTicker() {
 
 /* ------------------------------------------------------------------ Chat */
 
-const CHAT_SEED = [
-  { user: 'Nakato_UG', msg: 'that 842x on Lift Off was unreal 🤯', vip: true },
-  { user: 'zeroCool', msg: 'anyone hitting plinko 16 rows high risk tonight?' },
-  { user: 'KampalaKid', msg: 'withdrew in 40 seconds. floatbet is fast', attached: true },
-  { user: 'Achieng', msg: 'rain incoming, get in the chat' },
-  { user: 'moon_vault', msg: 'mines 3 bombs 12 gems = printer' },
-  { user: 'slyfox', msg: 'kk everyone gl' },
-]
-
-export function ChatDock({ onOpenRoom }: { onOpenRoom?: () => void } = {}) {
-  const [open, setOpen] = useState(false)
-  const [msgs, setMsgs] = useState(CHAT_SEED)
-  const [text, setText] = useState('')
-  const { username, toast } = useStore()
-
-  const send = () => {
-    if (!text.trim()) return
-    setMsgs((m) => [...m, { user: username, msg: text.trim(), vip: false }])
-    setText('')
-    toast({ kind: 'success', title: 'Message sent', body: 'You earned +2 XP for chatting.' })
-  }
-
+/**
+ * The chat launcher.
+ *
+ * This used to be a two-mode component: a launcher button, and — if nobody
+ * passed `onOpenRoom` — a fake "English Chat" panel rendering a constant array
+ * of eight invented users, complete with a "Withdrawal completed · UGX 4,210"
+ * receipt from a person who does not exist and a green dot marked "live". Its
+ * `send()` appended to local state and told the player they had earned XP for a
+ * message that went nowhere.
+ *
+ * `App.tsx` always passes `onOpenRoom`, which opens `ChatRoom` — the real one,
+ * on `chat_messages`, with live inserts, real gifting and a real withdrawal
+ * receipt attached only to a real message. So the dead mode was never seen. It
+ * is deleted rather than kept, because "unreachable today" is one refactor away
+ * from "on sale tomorrow", and a fabricated payout receipt is not something to
+ * leave lying in the tree.
+ */
+export function ChatDock({ onOpenRoom }: { onOpenRoom: () => void }) {
   return (
     <div className="fixed bottom-4 right-4 z-30 hidden xl:block">
-      {onOpenRoom ? (
-        <button
-          type="button"
-          onClick={onOpenRoom}
-          className="flex items-center gap-2 rounded-full border border-white/10 bg-ink-850/95 px-4 py-2.5 text-[12.5px] font-bold text-white shadow-pop backdrop-blur-xl transition hover:border-neon-lime/40"
-        >
-          <IconChat size={16} className="text-neon-lime" /> Live Room
-          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
-        </button>
-      ) : open ? (
-        <div className="w-[320px] animate-popIn overflow-hidden rounded-2xl border border-white/10 bg-ink-850/95 shadow-pop backdrop-blur-xl">
-          <div className="flex items-center justify-between border-b border-white/[0.07] px-3.5 py-2.5">
-            <div className="flex items-center gap-2">
-              <IconChat size={15} className="text-neon-lime" />
-              <span className="text-[12.5px] font-bold text-white">English Chat</span>
-              <span className="chip !px-2 !py-0.5 !text-[10px] normal-case tracking-normal">
-                <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />live
-              </span>
-            </div>
-            <button type="button" onClick={() => setOpen(false)} aria-label="Close chat" className="text-slate-500 hover:text-white">
-              <IconClose size={15} />
-            </button>
-          </div>
-          <div className="h-56 space-y-2 overflow-y-auto px-3.5 py-3">
-            {msgs.map((m, i) => (
-              <div key={i} className="text-[12px] leading-relaxed">
-                <span className={`font-bold ${m.vip ? 'text-gold' : 'text-neon-cyan'}`}>{m.user}</span>
-                {m.vip && <span className="ml-1 rounded bg-gold/15 px-1 text-[9px] font-black uppercase text-gold">vip</span>}
-                <span className="ml-1 text-slate-400">{m.msg}</span>
-                {m.attached && (
-                  <div className="mt-1 flex items-center gap-2 rounded-lg border border-white/[0.07] bg-white/[0.03] px-2 py-1.5 text-[10.5px] text-slate-400">
-                    <IconCheck size={12} className="text-emerald-400" /> Withdrawal completed · 4,210 PX
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-          <div className="flex gap-1.5 border-t border-white/[0.07] p-2.5">
-            <input
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && send()}
-              placeholder="Say something…"
-              className="field !py-2 !text-[12px]"
-            />
-            <button type="button" onClick={send} className="btn-primary !px-3 !py-2 !text-[12px]">Send</button>
-          </div>
-        </div>
-      ) : (
-        <button
-          type="button"
-          onClick={() => setOpen(true)}
-          className="flex items-center gap-2 rounded-full border border-white/10 bg-ink-850/95 px-4 py-2.5 text-[12.5px] font-bold text-white shadow-pop backdrop-blur-xl transition hover:border-neon-lime/40"
-        >
-          <IconChat size={16} className="text-neon-lime" /> Chat
-          <span className="rounded-full bg-white/10 px-1.5 text-[10px]">live</span>
-        </button>
-      )}
+      <button
+        type="button"
+        onClick={onOpenRoom}
+        className="flex items-center gap-2 rounded-full border border-white/10 bg-ink-850/95 px-4 py-2.5 text-[12.5px] font-bold text-white shadow-pop backdrop-blur-xl transition hover:border-neon-lime/40"
+      >
+        <IconChat size={16} className="text-neon-lime" /> Live Room
+        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+      </button>
     </div>
   )
 }
 
 /* ------------------------------------------------------------------ Footer */
 
-export function Footer() {
+export function Footer({
+  onSupport,
+  onPrivacy,
+  onResponsible,
+}: { onSupport?: () => void; onPrivacy?: () => void; onResponsible?: () => void } = {}) {
+  // Every support link points at the agents. They previously rendered as plain
+  // buttons that did nothing, which on a betting site is worse than not offering
+  // them: "Contact Us" that ignores a click reads as a company with nobody home.
   const cols = [
     { title: 'Casino', items: ['Originals', 'Slots', 'Live Casino', 'Table Games', 'Instant Win', 'Bonus Buy'] },
     { title: 'Support', items: ['Help Center', 'Live Chat', 'Responsible Gaming', 'Self Exclusion', 'Contact Us'] },
     { title: 'Company', items: ['About FloatBet', 'VIP Club', 'Affiliates', 'Careers', 'Press Kit'] },
     { title: 'Legal', items: ['Terms of Service', 'Privacy Policy', 'AML Policy', 'Provably Fair', 'Licenses'] },
   ]
+  const TO_SUPPORT = new Set(['Help Center', 'Live Chat', 'Responsible Gaming', 'Self Exclusion', 'Contact Us'])
+  // The privacy page is real, so the link must be: it is the disclosure behind the
+  // session records, and a legal link that does nothing undercuts the disclosure.
+  // "Responsible Gaming" and "Self Exclusion" now go to the real controls rather
+  // than to the support agents. Sending someone who wants to set a limit to a chat
+  // window is a way of not having a limit.
+  const TO_RESPONSIBLE = new Set(['Responsible Gaming', 'Self Exclusion'])
+  const onItem = (item: string) => {
+    if (item === 'Privacy Policy') return onPrivacy
+    if (TO_RESPONSIBLE.has(item) && onResponsible) return onResponsible
+    if (TO_SUPPORT.has(item) && onSupport) return onSupport
+    return undefined
+  }
   return (
     <footer className="mt-16 border-t border-white/[0.06] bg-ink-950/80">
       <div className="mx-auto max-w-[1500px] px-5 py-12">
         <div className="grid gap-10 lg:grid-cols-[1.3fr_repeat(4,1fr)]">
           <div>
-            <div className="flex items-center gap-2.5">
-              <Logo size={32} />
-              <Wordmark size="sm" />
+            <div className="flex items-center gap-3">
+              <Logo size={46} />
+              <Wordmark size="md" />
             </div>
             <p className="mt-3 max-w-xs text-[12.5px] leading-relaxed text-slate-500">
               Provably fair crypto casino. 8 original games, instant settlement and the fastest withdrawals in the industry.
@@ -598,7 +736,7 @@ export function Footer() {
               ))}
             </div>
             <div className="mt-4 flex items-center gap-2 text-[11px] text-slate-500">
-              <IconShield size={14} className="text-emerald-400" /> Audited RNG · 18+ only
+              <IconShield size={14} className="text-emerald-400" /> Audited RNG · 25+ only
             </div>
           </div>
           {cols.map((c) => (
@@ -607,7 +745,13 @@ export function Footer() {
               <ul className="space-y-2">
                 {c.items.map((i) => (
                   <li key={i}>
-                    <button type="button" className="text-[12.5px] text-slate-500 transition hover:text-white">{i}</button>
+                    <button
+                      type="button"
+                      onClick={onItem(i)}
+                      className="text-[12.5px] text-slate-500 transition hover:text-white"
+                    >
+                      {i}
+                    </button>
                   </li>
                 ))}
               </ul>
@@ -616,7 +760,7 @@ export function Footer() {
         </div>
         <div className="divider my-8" />
         <div className="flex flex-col items-start justify-between gap-3 text-[11.5px] text-slate-600 sm:flex-row sm:items-center">
-          <p>© 2026 FloatBet Gaming. 18+ · Play responsibly. PX is cashed out only via ProxiCash.</p>
+          <p>© 2026 FloatBet Gaming. 25+ · Play responsibly. Balances are in UGX and cash out to mobile money.</p>
           <p className="flex items-center gap-2">
             <span className="num">{shortHash('a91f3c7d2e')}</span> · v1.4.2
           </p>
@@ -629,12 +773,12 @@ export function Footer() {
 /* ------------------------------------------------------------------ Bottom bar (mobile) */
 
 export function BottomBar({ view, onNavigate }: { view: NavView; onNavigate: HeaderProps['onNavigate'] }) {
-  const { setWalletOpen, setHistoryOpen, setRewardsOpen } = useStore()
+  const { setWalletOpen, setHistoryOpen } = useStore()
   const items: { label: string; icon: React.ReactNode; onClick: () => void; active?: boolean }[] = [
     { label: 'Home', icon: <IconHome size={19} />, onClick: () => onNavigate('home'), active: view === 'home' },
     { label: 'Wallet', icon: <IconWallet size={19} />, onClick: () => setWalletOpen(true) },
     { label: 'Top up', icon: <IconBolt size={19} />, onClick: () => onNavigate('topup'), active: view === 'topup' },
-    { label: 'Sports', icon: <IconBall size={19} />, onClick: () => onNavigate('sportsbook'), active: view === 'sportsbook' },
+    { label: 'Float Me', icon: <IconBolt size={19} />, onClick: () => onNavigate('floatpay'), active: view === 'floatpay' },
     { label: 'Cash out', icon: <IconWallet size={19} />, onClick: () => onNavigate('cashout'), active: view === 'cashout' },
   ]
   return (
@@ -690,7 +834,7 @@ export function WinFlash() {
           {big ? 'Huge win' : 'Big win'}
         </p>
         <p className="num mt-1 text-4xl font-black text-white glow-text">
-          +<CountUp value={winFlash} duration={1100} /> PX
+          +<CountUp value={winFlash} duration={1100} /> UGX
         </p>
       </div>
     </div>
@@ -785,7 +929,16 @@ export function BetFeed({ limit = 8 }: { limit?: number }) {
           <img src={GAMES.find((g) => g.id === b.game)?.art} alt="" className="h-7 w-7 rounded-md object-cover" />
           <div className="min-w-0 flex-1">
             <p className="truncate text-[11.5px] font-semibold text-slate-200">{b.gameName}</p>
-            <p className="truncate text-[10px] text-slate-500">{b.detail}</p>
+            <p className="truncate text-[10px] text-slate-500">
+              {b.detail}
+              {/*
+                A capped win is shown, not hidden. The multiplier above is what
+                the player actually rolled; this says why the money is less than
+                that implies. Silently paying less than the board animates is the
+                one thing a betting site must never do.
+              */}
+              {b.capped && <span className="ml-1 font-bold text-amber-400/90">· capped</span>}
+            </p>
           </div>
           <div className="text-right">
             <p className={`num text-[11.5px] font-bold ${b.won ? 'text-neon-lime' : 'text-slate-500'}`}>{mult(b.multiplier)}</p>

@@ -1,0 +1,73 @@
+// android-relay/app/build.gradle
+//
+// The merchant-phone relay. Plain Android — no Capacitor, no JS, no web view.
+//
+// WHY NO UI FRAMEWORK AT ALL
+//
+// The whole app is one screen with a few fields and a status line. Bringing in a
+// web view for that would add the entire attack surface of a browser to a phone
+// that holds the merchant SIM, for no benefit. The listener is a BroadcastReceiver
+// and the sending is an HTTP POST; neither needs a framework.
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.floatbet.relay'
+    compileSdk 36
+
+    defaultConfig {
+        // A DIFFERENT applicationId from the player app, on purpose. A phone that
+        // somehow ends up with both must not have one upgrade the other, and the
+        // Play Console must never confuse an internal tool with a shipped app.
+        applicationId "com.floatbet.relay"
+        minSdk 24
+        targetSdk 36
+        versionCode Integer.parseInt(System.getenv('FB_VERSION_CODE') ?: '1')
+        versionName System.getenv('FB_VERSION_NAME') ?: '1.0.0'
+
+        /*
+         * A visible build stamp, shown at the top of the screen.
+         *
+         * A side-loaded tool has no app store to tell you which build is installed,
+         * and "did the new APK actually replace the old one?" became a real
+         * question: the screen looked identical either way, so a fixed bug still
+         * presented as the old symptom and read like a broken fix. Now the build is
+         * on screen, and comparing it to the release is a glance instead of a guess.
+         */
+        buildConfigField 'String', 'BUILD_STAMP',
+                '"' + (System.getenv('FB_BUILD_STAMP') ?: 'dev') + '"'
+    }
+
+    buildTypes {
+        release {
+            /*
+             * Distribution happens from the DEBUG build in CI — this APK is
+             * side-loaded onto one phone we control, so a release signing identity
+             * buys nothing and is one more secret to protect. The block exists so
+             * an operator who wants a release build gets a working one.
+             *
+             * minifyEnabled is OFF deliberately. R8 renames classes, and both the
+             * launcher activity and the SMS receiver are resolved BY NAME from the
+             * manifest. A missing keep rule produces an app that installs cleanly
+             * and then never fires the receiver — which looks exactly like "the
+             * relay is broken" and costs a trip to the shop to diagnose.
+             */
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+}
+
+dependencies {
+    // Nothing outside the platform. Every dependency in an app that holds the
+    // merchant SIM is another supply chain to trust, and this needs none.
+}

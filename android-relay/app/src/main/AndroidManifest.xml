@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  android-relay/app/src/main/AndroidManifest.xml
+
+  THE PHONE THAT HOLDS THE MERCHANT SIM.
+
+  This manifest is not the player app's manifest and must never be merged into it.
+  The player app deliberately has no background SMS receiver; this one is nothing
+  but that. Keeping them in separate Gradle projects is what makes the difference
+  enforceable rather than remembered.
+
+  PERMISSIONS, AND WHY EACH ONE IS HERE
+
+    INTERNET              to POST a message to the relay function
+    RECEIVE_SMS           to be told when MTN's confirmation arrives
+    READ_SMS              to read the message body out of the broadcast
+    POST_NOTIFICATIONS    so the operator can see it is alive and what it did
+    FOREGROUND_SERVICE    (below) to stay resident without being killed
+
+  DELIBERATELY ABSENT, AND THIS IS THE IMPORTANT PART
+
+    SEND_SMS              A relay that can send a text can spend the merchant's
+                          float, and a compromised build would be a money printer
+                          with the network's own branding on the confirmation.
+                          Nothing here sends SMS. Not now, not "for an OTP later".
+    READ_CONTACTS         an unused permission that reads as a privacy risk
+    READ_PHONE_STATE      we do not need the IMEI or the SIM serial
+    ACCESS_FINE_LOCATION  the relay does not care where the phone is
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@android:drawable/ic_dialog_email"
+        android:label="@string/app_name"
+        android:supportsRtl="true"
+        android:theme="@android:style/Theme.Material.Light">
+
+        <!--
+          allowBackup=false is not a default to copy around. A backup of this app
+          would contain the shared secret that can post payments, and Android's
+          auto-backup would put it in the user's Google account.
+        -->
+
+        <activity
+            android:name=".RelayActivity"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!--
+          The listener.
+
+          android:permission="android.permission.BROADCAST_SMS" is what stops any
+          other app on the phone from forging a delivery: only the platform, which
+          holds that signature permission, can send this broadcast. Without it, an
+          app on the same phone could hand us a made-up MTN message and we would
+          faithfully post it.
+
+          exported="true" is required to receive a system broadcast; the permission
+          attribute is what makes it safe.
+        -->
+        <receiver
+            android:name=".SmsReceiver"
+            android:exported="true"
+            android:permission="android.permission.BROADCAST_SMS">
+            <intent-filter android:priority="999">
+                <action android:name="android.provider.Telephony.SMS_RECEIVED" />
+            </intent-filter>
+        </receiver>
+
+        <!--
+          Restart after a reboot.
+
+          A shop phone gets switched off and on. Without this, the relay is silently
+          dead until somebody notices the deposits have stopped — and they will
+          notice from a player complaining, not from a monitor.
+        -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+    </application>
+</manifest>

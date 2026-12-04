@@ -6,7 +6,41 @@ import type { GameMeta } from './types'
  */
 export const asset = (path: string) => `${import.meta.env.BASE_URL}${path.replace(/^\//, '')}`
 
+/**
+ * The ceiling on a single round's win, as a multiple of the stake.
+ *
+ * Every `maxWin` below is clamped to this. The real cap is `payout_limits
+ * .max_win_multiple` in Postgres (0028) and is enforced inside both settle
+ * functions — but a card advertising 1,000,000× on a game that cannot pay more
+ * than 50× is advertising something no player can ever win. A game whose own
+ * paytable tops out below the cap keeps its own, lower figure: the wheel really
+ * does pay 5× at most, and saying 50× there would overstate it just as badly.
+ *
+ * Keep this in step with `payout_limits`. It is the published figure; the
+ * database is the enforcing one.
+ */
+export const MAX_WIN_MULTIPLE = 50
+
+/** The multiplier as a number, so the clamp below can be checked rather than trusted. */
+const multiplierOf = (label: string) => Number(label.replace(/[^\d.]/g, ''))
+
 export const GAMES: GameMeta[] = [
+  {
+    id: 'craters',
+    name: 'Craters',
+    tagline: '4×3 ways · crates, bottles & delivery runs',
+    art: asset('/art/craters/crate.webp'),
+    accent: '#3ad7ff',
+    accentSoft: 'rgba(58,215,255,.16)',
+    // Measured, not chosen: 4 seeds x 1,000,000 paid rounds, mean 96.22%
+    // (sd 0.14pp), with both features played out. See npm run test:craters.
+    rtp: '96.2%',
+    maxWin: '50×',
+    players: 12740,
+    category: 'Slots',
+    hot: true,
+    isNew: true,
+  },
   {
     id: 'bonni',
     name: 'Bonni & Clyve',
@@ -15,7 +49,7 @@ export const GAMES: GameMeta[] = [
     accent: '#ffcf5c',
     accentSoft: 'rgba(255,207,92,.16)',
     rtp: '96.2%',
-    maxWin: '5,000×',
+    maxWin: '50×',
     players: 21480,
     category: 'Slots',
     hot: true,
@@ -29,7 +63,7 @@ export const GAMES: GameMeta[] = [
     accent: '#a06bff',
     accentSoft: 'rgba(160,107,255,.16)',
     rtp: '96.2%',
-    maxWin: '5,000×',
+    maxWin: '50×',
     players: 9120,
     category: 'Slots',
     hot: true,
@@ -43,7 +77,7 @@ export const GAMES: GameMeta[] = [
     accent: '#5c7cff',
     accentSoft: 'rgba(92,124,255,.16)',
     rtp: '96.5%',
-    maxWin: '5,000×',
+    maxWin: '50×',
     players: 8470,
     category: 'Slots',
     hot: true,
@@ -57,7 +91,7 @@ export const GAMES: GameMeta[] = [
     accent: '#ffcf5c',
     accentSoft: 'rgba(255,207,92,.16)',
     rtp: '96.3%',
-    maxWin: '4,000×',
+    maxWin: '50×',
     players: 6230,
     category: 'Slots',
     isNew: true,
@@ -70,7 +104,7 @@ export const GAMES: GameMeta[] = [
     accent: '#c6f24e',
     accentSoft: 'rgba(198,242,78,.16)',
     rtp: '96.2%',
-    maxWin: '5,000×',
+    maxWin: '50×',
     players: 5480,
     category: 'Slots',
     isNew: true,
@@ -83,7 +117,7 @@ export const GAMES: GameMeta[] = [
     accent: '#c6f24e',
     accentSoft: 'rgba(198,242,78,.16)',
     rtp: '99.0%',
-    maxWin: '167×',
+    maxWin: '50×',
     players: 12840,
     category: 'Originals',
     hot: true,
@@ -96,7 +130,7 @@ export const GAMES: GameMeta[] = [
     accent: '#3ad7ff',
     accentSoft: 'rgba(58,215,255,.16)',
     rtp: '99.0%',
-    maxWin: '1,000,000×',
+    maxWin: '50×',
     players: 9632,
     category: 'Instant',
     hot: true,
@@ -109,7 +143,7 @@ export const GAMES: GameMeta[] = [
     accent: '#a06bff',
     accentSoft: 'rgba(160,107,255,.16)',
     rtp: '99.0%',
-    maxWin: '1,000,000×',
+    maxWin: '50×',
     players: 7421,
     category: 'Originals',
   },
@@ -121,7 +155,7 @@ export const GAMES: GameMeta[] = [
     accent: '#2ef2c0',
     accentSoft: 'rgba(46,242,192,.16)',
     rtp: '99.0%',
-    maxWin: '9,900×',
+    maxWin: '50×',
     players: 6890,
     category: 'Originals',
   },
@@ -133,7 +167,7 @@ export const GAMES: GameMeta[] = [
     accent: '#8bff5a',
     accentSoft: 'rgba(139,255,90,.16)',
     rtp: '99.0%',
-    maxWin: '1,000,000×',
+    maxWin: '50×',
     players: 6105,
     category: 'Instant',
   },
@@ -158,7 +192,7 @@ export const GAMES: GameMeta[] = [
     accent: '#ff4fa3',
     accentSoft: 'rgba(255,79,163,.16)',
     rtp: '99.0%',
-    maxWin: '253×',
+    maxWin: '50×',
     players: 4312,
     category: 'Originals',
     isNew: true,
@@ -179,13 +213,39 @@ export const GAMES: GameMeta[] = [
 
 export const gameById = (id: string) => GAMES.find((g) => g.id === id)
 
-export const LIVE_WINS = [
-  { user: 'Nakato_UG', game: 'Lift Off', mult: 842.19, amount: 8421.9 },
-  { user: 'zeroCool', game: 'Float Plinko', mult: 1000, amount: 5000 },
-  { user: 'KampalaKid', game: 'Deep Mines', mult: 64.5, amount: 3225 },
-  { user: 'moon_vault', game: 'High Limbo', mult: 155.02, amount: 1550.2 },
-  { user: 'Achieng', game: 'Sky Tower', mult: 44.1, amount: 2205 },
-  { user: 'betKing_256', game: 'Fortune Wheel', mult: 50, amount: 1250 },
-  { user: 'slyfox', game: 'Precision Dice', mult: 24.75, amount: 990 },
-  { user: 'Nneka_E', game: 'Neon Roulette', mult: 36, amount: 720 },
-]
+/**
+ * Games whose advertised max win exceeds the live payout cap.
+ *
+ * A plain `throw` at module scope does NOT run at build time — Vite bundles the
+ * module and never executes it — so an earlier version of this check silently
+ * did nothing, which is worse than having no check at all. This is a function
+ * the smoke tests call instead, so an overclaim fails a test that really runs.
+ *
+ * If it ever returns a row, either the card is lying or the cap moved, and both
+ * need a human. It does not throw in the browser: white-screening the app over a
+ * cosmetic number would be a second bug, not a fix for the first.
+ */
+export function gamesAboveCap(): { name: string; maxWin: string }[] {
+  return GAMES.filter((g) => multiplierOf(g.maxWin) > MAX_WIN_MULTIPLE).map((g) => ({
+    name: g.name,
+    maxWin: g.maxWin,
+  }))
+}
+
+/**
+ * The shape of one real win, as `public.live_wins` returns it.
+ *
+ * There is deliberately no local fallback list. This used to be a hardcoded
+ * array of eight invented players and amounts, labelled "streaming", shown to
+ * every visitor — with rows above the 50× payout cap this house enforces. An
+ * empty feed is honest; a fabricated one is not, and 0031 makes the view the
+ * only source.
+ */
+export type LiveWin = {
+  payout_px: number
+  multiplier: number
+  game: string
+  settled_at: string
+  /** Already masked in SQL — never a full username, never a user id. */
+  player: string
+}

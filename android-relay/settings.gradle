@@ -1,0 +1,29 @@
+// android-relay/settings.gradle
+//
+// A SECOND, SEPARATE ANDROID PROJECT.
+//
+// This is deliberately not part of `android/`. The relay is an internal tool for
+// one phone in one shop; the app in `android/` is what a player installs. Sharing
+// a Gradle project would mean one manifest, one applicationId and one signing
+// config for both — and the first time somebody ran `assembleRelease` at the root
+// they would build a player APK with a background SMS listener in it.
+//
+// Two projects, two APKs, two lives.
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'FloatBet SMS Relay'
+include ':app'
