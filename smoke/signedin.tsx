@@ -123,11 +123,16 @@ const ROUTES: { hash: string; name: string; marker: RegExp }[] = [
   { hash: '#support', name: 'support', marker: /Customer care/ },
   { hash: '#cashout', name: 'cashout', marker: /Available to cash out|You receive/ },
   { hash: '#proxicash', name: 'proxicash', marker: /You send/ },
-  // The deposit page. The marker is the MERCHANT CODE, not just the word
-  // "Deposit": the whole promise of this screen now is that it tells the player
-  // where to pay. A marker that only found the heading would pass on a page whose
-  // details call failed and which was therefore showing nothing they could act on.
-  { hash: '#deposit', name: 'deposit', marker: /19183723/ },
+  /*
+   * The deposit page, and the marker is the ACTION, not the word "Deposit".
+   *
+   * The screen opens on the Instant rail now (DGateway), so the merchant code is
+   * one tab away and asserting it here would fail on a perfectly good page. What
+   * still has to be true is the old promise: the player is told how to pay. A
+   * marker that only found the heading would pass on a page whose details call
+   * failed and which was therefore showing nothing they could act on.
+   */
+  { hash: '#deposit', name: 'deposit', marker: /Instant|Check your phone|Pay .* code/ },
   { hash: '#float', name: 'float', marker: /Your limit|No float available/ },
   // The sponsor's page. It must paint for a player too, because a player can
   // open their own link before sending it.
