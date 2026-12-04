@@ -460,6 +460,82 @@ export function unwrapWebhook(payload: Record<string, unknown>): {
 }
 
 /** Currency → rail. Mirrors DGateway's own routing so the UI can label it. */
+/**
+ * What a STORE checkout settled, read from DGateway's public status endpoint.
+ *
+ * A payment made through a hosted store link is invisible to our webhook: we never
+ * made an API call for it, so DGateway has no callback to send us. The only way to
+ * know it is real is to ask — and this endpoint needs no API key, so a player could
+ * post any reference they like.
+ *
+ * That is exactly why the amount comes back to the caller and is compared against
+ * the ORDER, in the database, by `store_claim_settle`. Never trust this alone.
+ */
+export type StorePaymentState = {
+  reference: string
+  status: 'pending' | 'completed' | 'failed'
+  amount: number
+  currency: string
+  provider: string
+  failureReason: string
+  isTest: boolean
+}
+
+export async function dgwStoreStatus(reference: string): Promise<StorePaymentState> {
+  const ref = reference.trim()
+  if (!ref) throw new DgwError('a reference is required', 'VALIDATION_ERROR', 400)
+
+  // Public endpoint, no key: a `dgw_test_*` deployment must not be forced to hold a
+  // live key to read its own store payments.
+  const base = (readEnv('DGATEWAY_API_URL').trim() || DEFAULT_BASE).replace(/\/+$/, '')
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
+  let res: Response
+  try {
+    res = await fetch(`${base}/api/store/status/${encodeURIComponent(ref)}`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    })
+  } catch (e) {
+    const name = (e as { name?: string })?.name
+    throw new DgwError(
+      name === 'AbortError' ? 'DGateway did not answer in time' : 'Could not reach DGateway',
+      name === 'AbortError' ? 'TIMEOUT' : 'UNREACHABLE',
+      504,
+    )
+  } finally {
+    clearTimeout(timer)
+  }
+
+  const text = await res.text()
+  let payload: { data?: Record<string, unknown>; error?: { code?: string; message?: string } } = {}
+  if (text) {
+    try { payload = JSON.parse(text) } catch {
+      throw new DgwError('DGateway returned a body that is not JSON', 'BAD_RESPONSE', 502)
+    }
+  }
+  if (!res.ok) {
+    throw new DgwError(
+      payload.error?.message || `DGateway returned ${res.status}`,
+      payload.error?.code || `HTTP_${res.status}`,
+      res.status,
+    )
+  }
+
+  const d = payload.data
+  if (!d) throw new DgwError('no such payment', 'NOT_FOUND', 404)
+  const raw = String(d.status ?? 'pending').toLowerCase()
+  return {
+    reference: String(d.reference ?? ref),
+    status: raw === 'completed' || raw === 'failed' ? raw : 'pending',
+    amount: Number(d.amount ?? 0),
+    currency: String(d.currency ?? 'UGX').toUpperCase(),
+    provider: String(d.provider ?? d.provider_slug ?? ''),
+    failureReason: String(d.failure_reason ?? ''),
+    isTest: d.is_test === true,
+  }
+}
+
 export function railFor(currency: string): { provider: 'iotec' | 'relworx' | 'stripe'; kind: 'mobile_money' | 'card' } {
   const c = currency.toUpperCase()
   if (c === 'USD' || c === 'EUR' || c === 'GBP') return { provider: 'stripe', kind: 'card' }

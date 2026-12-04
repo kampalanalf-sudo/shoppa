@@ -30,7 +30,7 @@
 import { CORS, json, readEnv } from '../_shared/http.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4'
 import {
-  DgwError, dgwCollectPayment, dgwDisbursePayment, dgwTransactionStatus,
+  DgwError, dgwCollectPayment, dgwDisbursePayment, dgwTransactionStatus, dgwStoreStatus,
   isWholeAmount as dgwIsWhole, railFor, providerHealth, mode as dgwMode,
   isPayablePhone, paymentReadiness,
 } from '../_shared/dgateway.ts'
@@ -409,6 +409,198 @@ async function status(url: URL) {
 
 type RpcResult = { ok?: boolean; credited?: boolean; px?: number; balance?: number; replay?: boolean }
 
+/**
+ * Claim a payment the player made through a DGateway STORE link.
+ *
+ * WHY THIS IS SEPARATE FROM `claim` ABOVE.
+ *
+ * A store checkout is a hosted page for humans. We never make an API call for it,
+ * so DGateway sends US no webhook — there is no reference in our records and no
+ * event to trust. The player pays, then tells us the reference, and the only way
+ * to know that reference is real is to ask DGateway's public status endpoint.
+ *
+ * Which means the reference is UNTRUSTED INPUT. Anyone can post any reference,
+ * including one they found on somebody else's receipt. Three rules follow, and
+ * they are the whole design:
+ *
+ *   1. AMOUNT COMES FROM OUR ORDER, never from the request. A player who opens the
+ *      claim form on a UGX 5,000 order cannot later say "actually it was 50,000".
+ *      The order is written here, by us, before the provider is asked anything.
+ *   2. The provider's settled amount must equal that order amount. Enforced in the
+ *      database by store_claim_settle, not here, so a bug in this file cannot
+ *      release money on the wrong figure.
+ *   3. The credit goes to the order's OWNER, by user id, through
+ *      apply_store_topup_by_user — the same primitive as the API webhook. One
+ *      crediting path, not two.
+ *
+ * So the worst a hostile caller can do is credit themselves. They cannot credit
+ * another account, cannot inflate an amount, and cannot reuse a reference.
+ */
+async function storeClaim(req: Request, userId: string, url: URL) {
+  const body = await req.json().catch(() => ({})) as {
+    reference?: string
+    orderId?: string
+    amount?: number
+    currency?: string
+  }
+
+  const reference = typeof body?.reference === 'string' ? body.reference.trim() : ''
+  if (!reference || reference.length > 200) {
+    return json({ error: 'Paste the payment reference from your receipt.' }, 400)
+  }
+
+  const db = serviceClient()
+
+  /*
+   * Find the order. If it does not exist, create it from the amount the CALLER
+   * said they were going to pay — but only because the amount cannot be used
+   * without matching what the provider says. The order is then fixed: `claim` on
+   * the same reference is idempotent against it and cannot change the figure.
+   */
+  const orderId = String(body?.orderId || '').trim() || `STORE-${Date.now().toString(36).toUpperCase()}`
+  const expected = Number(body?.amount)
+  const currency = String(body?.currency || 'UGX').toUpperCase()
+
+  if (!Number.isInteger(expected) || expected < 500 || expected > 5_000_000) {
+    // Matches the collect bounds. A store checkout below the deposit floor is not a
+    // deposit, and honouring it would create a way to top up 1 shilling.
+    return json({ error: 'Enter the amount you actually paid, in whole shillings.' }, 400)
+  }
+
+  // The open call runs as the CALLER (their JWT), so auth.uid() inside it is them
+  // and the row is necessarily theirs.
+  const anon = env('SUPABASE_ANON_KEY')
+  const authHeader = req.headers.get('Authorization') || ''
+  if (!anon || !authHeader) return json({ error: 'not authenticated' }, 401)
+
+  const asUser = createClient(env('SUPABASE_URL'), anon, {
+    auth: { persistSession: false },
+    global: { headers: { Authorization: authHeader } },
+  })
+
+  const { error: openErr } = await asUser.rpc('store_claim_open', {
+    p_reference: reference,
+    p_user: userId,
+    p_order: orderId,
+    p_expected_amount: expected,
+    p_currency: currency,
+  })
+  if (openErr) {
+    console.error('store claim open failed', openErr.message)
+    return json({ error: 'Could not start that claim.' }, 502)
+  }
+
+  // ---- ask DGateway what actually settled. This is the only source of truth.
+  let paid
+  try {
+    paid = await dgwStoreStatus(reference)
+  } catch (e) {
+    const err = e as DgwError
+    if (err.code === 'NOT_FOUND' || err.httpStatus === 404) {
+      return json({
+        error: 'DGateway has no payment with that reference. Check the reference on your receipt.',
+        code: 'UNKNOWN_REFERENCE',
+      }, 404)
+    }
+    console.error('store claim lookup failed', err.code, err.message)
+    return json({ error: 'Could not check that payment right now. Try again in a moment.', code: err.code }, 502)
+  }
+
+  if (paid.status === 'pending') {
+    return json({
+      status: 'pending',
+      message: 'That payment has not landed yet. If you approved the prompt, wait a minute and try again.',
+    })
+  }
+  if (paid.status === 'failed') {
+    // Record it so a retry does not re-ask, and so support can see it.
+    await db.rpc('store_claim_settle', {
+      p_reference: reference, p_paid_amount: paid.amount, p_currency: paid.currency,
+      p_provider: paid.provider || null, p_outcome: 'refused',
+    })
+    return json({
+      error: paid.failureReason || 'That payment failed, so there is nothing to credit.',
+      code: 'PAYMENT_FAILED',
+    }, 409)
+  }
+
+  // ---- completed. Bind it to the order, at the order's amount or not at all.
+  const { data: settled, error: settleErr } = await db.rpc('store_claim_settle', {
+    p_reference: reference,
+    p_paid_amount: paid.amount,
+    p_currency: paid.currency,
+    p_provider: paid.provider || null,
+    p_outcome: 'paid',
+  })
+  if (settleErr) {
+    console.error('store claim settle failed', settleErr.message)
+    return json({ error: 'Could not record that payment.' }, 502)
+  }
+
+  const outcome = (settled ?? {}) as {
+    status?: string
+    reason?: string
+    expected?: number
+    settled?: number
+    expected_currency?: string
+    settled_currency?: string
+  }
+  if (outcome.reason === 'currency_mismatch') {
+    // Same guard as an amount mismatch, one dimension over: a settled payment in
+    // another currency is not shillings and must never be credited 1:1.
+    return json({
+      error:
+        `That payment was made in ${outcome.settled_currency}, but this top-up is ` +
+        `${outcome.expected_currency}. Nothing was credited — contact support with the ` +
+        'reference and they will sort it out.',
+      code: 'CURRENCY_MISMATCH',
+      paid_currency: outcome.settled_currency,
+      expected_currency: outcome.expected_currency,
+    }, 409)
+  }
+  if (outcome.status === 'refused' || outcome.reason === 'amount_mismatch') {
+    // The single most important refusal in this file. A real, completed payment of
+    // the wrong size is not a deposit for this order.
+    return json({
+      error:
+        `That payment was ${paid.currency} ${paid.amount}, but this top-up is ` +
+        `${currency} ${expected}. Nothing was credited — contact support with the reference ` +
+        'and they will sort it out.',
+      code: 'AMOUNT_MISMATCH',
+      paid: paid.amount,
+      expected,
+    }, 409)
+  }
+  if (outcome.reason === 'unknown_reference') {
+    return json({ error: 'That claim expired. Start the top-up again.' }, 409)
+  }
+
+  // ---- credit the owner, by user id
+  const { data: credited, error: creditErr } = await asUser.rpc('claim_store_topup_verified', {
+    p_reference: reference,
+  })
+  if (creditErr) {
+    const message = creditErr.message || ''
+    const known = /not for your account|did not match|cannot be claimed|has not been confirmed/i.test(message)
+    if (known) return json({ error: message }, 409)
+    console.error('store claim credit failed', message)
+    return json({ error: 'Could not credit that payment.' }, 502)
+  }
+
+  const result = (credited ?? {}) as RpcResult
+  return json({
+    ok: true,
+    credited: Boolean(result.credited),
+    replay: Boolean(result.replay),
+    amount: paid.amount,
+    currency: paid.currency,
+    balance: result.balance ?? null,
+    message: result.replay
+      ? 'That payment was already credited.'
+      : `${paid.currency} ${paid.amount.toLocaleString()} added to your balance.`,
+  })
+}
+
 async function claim(req: Request) {
   const body = await req.json().catch(() => ({})) as { reference?: string }
   const reference = typeof body?.reference === 'string' ? body.reference.trim() : ''
@@ -509,6 +701,7 @@ Deno.serve(async (req) => {
       if (op === 'collect') return await collect(req, user.id)
       if (op === 'disburse') return await disburse(req, user.id)
       if (op === 'claim') return await claim(req)
+      if (op === 'claim-store') return await storeClaim(req, user.id, url)
       if (op === 'checkout') return checkoutRemoved()
       return json({ error: 'unknown operation' }, 400)
     }

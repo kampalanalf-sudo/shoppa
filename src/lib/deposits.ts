@@ -44,6 +44,13 @@ export type MerchantDetails = {
   network: string
   min_ugx: number
   max_ugx: number
+  /**
+   * DGateway store payment link, from `gaming_settings.deposit_link_url`.
+   *
+   * Optional on purpose: it is created in the DGateway console and can be retired
+   * there, and the screen must say "not configured" rather than guess a URL.
+   */
+  deposit_link_url?: string | null
 }
 
 export type MerchantDeposit = {

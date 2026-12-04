@@ -207,6 +207,49 @@ ok('0016 has no money division by a hundred left in any function',
 ok('the conversion block runs at most once',
   /if exists \(select 1 from ledger where ref = 'ugx-migration-0016'\) then/.test(sql16))
 
+/*
+ * NO MONEY PATH MAY LIVE ONLY IN THE LIVE DATABASE.
+ *
+ * Nine migrations -- including the fix for a `* 10` that would have credited ten
+ * times every store claim -- were applied to the live project and never committed.
+ * The repository stopped at 0039 while the database was at 0047. A fix that exists
+ * only in production is one restore away from being gone, and nobody reviewing this
+ * repo could see that the money bug had been found at all.
+ *
+ * Two assertions: the highest-numbered migration on disk is recent enough to be the
+ * one we just wrote, and the store-claim files in particular are present and carry
+ * no multiplier.
+ */
+const migrationFiles = readdirSync('supabase/migrations').filter((f) => /^\d{4}_.*\.sql$/.test(f)).sort()
+const highest = Number(migrationFiles[migrationFiles.length - 1].slice(0, 4))
+ok('the claim flow is committed as migrations, not only applied live', highest >= 47, `highest is ${highest}`)
+for (const n of ['0043', '0044', '0045', '0046', '0047'] as const) {
+  ok(`${n} is present on disk`, migrationFiles.some((f) => f.startsWith(n)))
+}
+
+const claimMigrations = ['0043', '0044', '0045', '0046', '0047']
+  .map((n) => {
+    const f = migrationFiles.find((x) => x.startsWith(n))
+    return f ? readFileSync(`supabase/migrations/${f}`, 'utf8') : ''
+  })
+  .join('\n')
+
+// The exact bug: ten times the money, in a function a player can call themselves.
+ok('no store-claim migration multiplies a credit by ten',
+  !/v_px[^;\n]*\*\s*10\b/.test(claimMigrations))
+ok('the claim credit is amount x quantity at most',
+  /amount \* greatest\(coalesce\(v_row\.quantity, 1\), 1\)/.test(claimMigrations))
+// The comparison that stops a 1 UGX payment buying a 50,000 UGX top-up.
+ok('a settled payment must equal the order amount in the database',
+  /p_paid_amount <> v_row\.paid_amount/.test(claimMigrations))
+ok('and it must be in the order currency',
+  /v_currency is distinct from upper\(v_row\.paid_currency\)/.test(claimMigrations))
+// The browser must never be able to mark its own claim verified.
+ok('store_claim_settle is not callable by a player',
+  /revoke all on function public\.store_claim_settle\(text, bigint, text, text, text\) from authenticated/.test(claimMigrations))
+ok('the credit goes through the one crediting primitive',
+  /v_result := apply_store_topup_by_user\(/.test(claimMigrations))
+
 // A bet default of 1000 was ten times the minimum and pre-dated the re-scale.
 const gameFiles = readdirSync('src/games').filter((f) => f.endsWith('.tsx'))
 const staleBet = gameFiles.filter((f) =>

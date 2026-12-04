@@ -13,6 +13,7 @@ import { MIN_BET } from '../lib/currency'
 import { IconBolt, IconCheck, IconChevronLeft, IconCopy, IconShield } from '../components/Icons'
 import { PermissionsCard } from '../components/Permissions'
 import { DGatewayTopUp } from '../components/DGatewayTopUp'
+import { StoreClaim } from '../components/StoreClaim'
 
 /*
  * Deposit.
@@ -69,7 +70,7 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
 
   // Instant is the default: it is the only rail where the balance moves without
   // someone reading a bank statement. The merchant code is the fallback.
-  const [open, setOpen] = useState<'instant' | 'deposit' | 'float-me'>('instant')
+  const [open, setOpen] = useState<'instant' | 'store' | 'deposit' | 'float-me'>('instant')
   const [ugx, setUgx] = useState(10000)
 
   const [busy, setBusy] = useState(false)
@@ -297,6 +298,16 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
    * details did not load, the honest answer is that we do not know where to send
    * money yet — not a guess at a bank account.
    */
+  /*
+   * The store link, from `gaming_settings.deposit_link_url`.
+   *
+   * Deliberately NOT a hardcoded default. The same reasoning as the merchant code
+   * above: a link baked into the bundle is one the operator cannot retire, and every
+   * player whose settings call failed would be sent to a page nobody is watching.
+   * If it is not configured, the tab says so.
+   */
+  const storeLink = details?.deposit_link_url || ''
+
   const code = details?.code || ''
   const network = details?.network || 'MTN'
   const payReady = details !== null && details.enabled && code !== ''
@@ -318,6 +329,7 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
         <div className="flex gap-1 border-b border-white/[0.07] p-1.5">
           {([
             ['instant', 'Instant'],
+            ['store', 'Card / link'],
             ['deposit', `Pay ${network} code`],
             ['float-me', 'Float Me'],
           ] as const).map(([id, label]) => (
@@ -344,7 +356,29 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
             <DGatewayTopUp onDone={() => { void refreshWallet() }} />
           )}
 
-          {open !== 'instant' && (
+          {/*
+            The store link: pay on DGateway's hosted page (card, or a phone that the
+            prompt rail cannot reach), come back, paste the reference. It lives on
+            its own tab rather than inside the instant rail because the money does
+            NOT move on its own — the player has to come back and claim it, and
+            hiding that inside "Instant" would be a lie the first time a payment sat
+            unclaimed.
+          */}
+          {open === 'store' && (
+            storeLink ? (
+              <StoreClaim
+                link={storeLink}
+                onCredited={() => { void refreshWallet() }}
+              />
+            ) : (
+              <p className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2.5 text-[11px] leading-relaxed text-slate-400">
+                No payment link is configured yet. Use Instant above, or ask support for
+                the payment page.
+              </p>
+            )
+          )}
+
+          {open !== 'instant' && open !== 'store' && (
           <>
           {/* ---------------------------------------------------- amount --- */}
           {!(open === 'deposit' && deposit) && (
