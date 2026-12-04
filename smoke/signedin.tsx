@@ -126,13 +126,14 @@ const ROUTES: { hash: string; name: string; marker: RegExp }[] = [
   /*
    * The deposit page, and the marker is the ACTION, not the word "Deposit".
    *
-   * The screen opens on the Instant rail now (DGateway), so the merchant code is
-   * one tab away and asserting it here would fail on a perfectly good page. What
-   * still has to be true is the old promise: the player is told how to pay. A
-   * marker that only found the heading would pass on a page whose details call
-   * failed and which was therefore showing nothing they could act on.
+   * The screen opens on the claim rail ("Card / link"), which is a payment link the
+   * fake backend does not configure -- so the real screen is its empty state, and
+   * the merchant code is one tab away. Asserting the code here would fail on a
+   * perfectly good page. What still has to be true is the old promise: the player
+   * is told how to pay. A marker that only found the heading would pass on a page
+   * that showed them nothing they could act on.
    */
-  { hash: '#deposit', name: 'deposit', marker: /Instant|Check your phone|Pay .* code/ },
+  { hash: '#deposit', name: 'deposit', marker: /Card \/ link|No payment link is configured yet|Pay .* code/ },
   { hash: '#float', name: 'float', marker: /Your limit|No float available/ },
   // The sponsor's page. It must paint for a player too, because a player can
   // open their own link before sending it.

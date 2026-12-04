@@ -468,6 +468,33 @@ ok('store claim: the component does not hardcode the store URL either',
 ok('store tab: an unset link says so instead of rendering a dead button',
   /No payment link is configured yet/.test(depositSrc))
 
+// --- the blocked rail is off the screen ------------------------------------
+/*
+ * DGateway refuses every collect on this account until the one-time activation fee
+ * is paid (402 CONNECTION_FEE_UNPAID). A tab that fails on the first tap is worse
+ * than a tab that is not there, so the Instant rail is removed from the deposit
+ * page until the operator says the fee is settled.
+ *
+ * The component and its API path are deliberately LEFT IN THE CODEBASE: restoring
+ * it is a tab entry, not a rewrite. This asserts the screen, not the capability.
+ */
+{
+  const instantInScreen = /['"]instant['"]/.test(depositSrc)
+  ok('deposit screen: the 402-blocked Instant rail is not offered',
+    !instantInScreen, 'still references an instant tab')
+  ok('deposit screen: the claim rail is the default, not a fallback',
+    /useState<'store' \| 'deposit' \| 'float-me'>\('store'\)/.test(depositSrc))
+  // The name may appear in a comment explaining where the rail went; what must not
+  // appear is an import or a render of it.
+  ok('deposit screen: the fee-blocked top-up component is not rendered',
+    !/<DGatewayTopUp/.test(depositSrc) && !/import .*DGatewayTopUp/.test(depositSrc))
+  // The capability must survive, or "remove the tab" quietly became "delete the rail".
+  const topUpSrc = readFileSync(join(process.cwd(), 'src/components/DGatewayTopUp.tsx'), 'utf8')
+  ok('the API rail itself is kept for when the fee is paid', /export function DGatewayTopUp/.test(topUpSrc))
+  ok('and its collect path is still wired', topUpSrc.includes('collect('))
+}
+
+
 // --------------------------------------------------------- admin gate ------
 
 upstream((u) => {

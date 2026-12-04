@@ -12,7 +12,6 @@ import { sfx } from '../lib/sound'
 import { MIN_BET } from '../lib/currency'
 import { IconBolt, IconCheck, IconChevronLeft, IconCopy, IconShield } from '../components/Icons'
 import { PermissionsCard } from '../components/Permissions'
-import { DGatewayTopUp } from '../components/DGatewayTopUp'
 import { StoreClaim } from '../components/StoreClaim'
 
 /*
@@ -68,9 +67,19 @@ const validNumber = (raw: string) => {
 export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFloat: () => void }) {
   const { profile, wallet, refreshWallet, updateProfile, user } = useAuth()
 
-  // Instant is the default: it is the only rail where the balance moves without
-  // someone reading a bank statement. The merchant code is the fallback.
-  const [open, setOpen] = useState<'instant' | 'store' | 'deposit' | 'float-me'>('instant')
+  /*
+   * THE INSTANT (API) RAIL IS REMOVED, NOT BROKEN.
+   *
+   * DGateway will not take a collect on this account until the one-time activation
+   * fee is paid -- every attempt answers 402 CONNECTION_FEE_UNPAID. A tab that
+   * fails on the first tap is worse than a tab that is not there, so the rail is
+   * gone from the screen entirely until the operator says the fee is settled.
+   *
+   * The claim rail is unaffected: it makes no API call, so it works today and is
+   * now the default. `DGatewayTopUp` and its `collect` path are untouched in the
+   * codebase -- restoring this is one tab entry, not a rewrite.
+   */
+  const [open, setOpen] = useState<'store' | 'deposit' | 'float-me'>('store')
   const [ugx, setUgx] = useState(10000)
 
   const [busy, setBusy] = useState(false)
@@ -328,7 +337,6 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
 
         <div className="flex gap-1 border-b border-white/[0.07] p-1.5">
           {([
-            ['instant', 'Instant'],
             ['store', 'Card / link'],
             ['deposit', `Pay ${network} code`],
             ['float-me', 'Float Me'],
@@ -348,21 +356,11 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
 
         <div className="space-y-3 p-4">
           {/*
-            The instant rail: prompt on the phone or a card, credited by webhook.
-            Deliberately first in the tab strip, because it is the only one where
-            the balance moves without a person reading a statement.
-          */}
-          {open === 'instant' && (
-            <DGatewayTopUp onDone={() => { void refreshWallet() }} />
-          )}
-
-          {/*
             The store link: pay on DGateway's hosted page (card, or a phone that the
             prompt rail cannot reach), come back, paste the reference. It lives on
-            its own tab rather than inside the instant rail because the money does
-            NOT move on its own — the player has to come back and claim it, and
-            hiding that inside "Instant" would be a lie the first time a payment sat
-            unclaimed.
+            its own tab because the money does NOT move on its own — the player has
+            to come back and claim it, and calling that "Instant" would be a lie the
+            first time a payment sat unclaimed. It is the default tab now.
           */}
           {open === 'store' && (
             storeLink ? (
@@ -372,13 +370,13 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
               />
             ) : (
               <p className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2.5 text-[11px] leading-relaxed text-slate-400">
-                No payment link is configured yet. Use Instant above, or ask support for
-                the payment page.
+                No payment link is configured yet. Use the code below, or ask support
+                for the payment page.
               </p>
             )
           )}
 
-          {open !== 'instant' && open !== 'store' && (
+          {open !== 'store' && (
           <>
           {/* ---------------------------------------------------- amount --- */}
           {!(open === 'deposit' && deposit) && (
