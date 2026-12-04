@@ -427,6 +427,35 @@ check('every edge function imports the client the same way',
  * credit, so the unique index can refuse a second attempt at the same
  * transaction id — and a failed credit leaves the evidence in the queue.
  */
+/*
+ * A BALANCE MUST NOT RISE EXCEPT FROM THE SERVER.
+ *
+ * `settleExchange` added an exchange order's net to the local balance from a
+ * Confirm button on the player's own screen. Any player could create an order for
+ * any amount and press it: no money received, nothing sent to the server, no
+ * ledger row, and the deposit gate saw nothing to object to.
+ *
+ * These checks are deliberately blunt. The first is the specific bug; the rest
+ * make the whole shape hard to reintroduce, because the next feature that wants a
+ * local credit will look like one of them.
+ */
+check('no screen can settle an exchange into a balance', (() => {
+  /*
+   * Checked by NAME, in code (not comments): the store still explains in a
+   * comment why settleExchange was removed, and a plain substring search would
+   * either pass on the comment or fail on it depending on wording.
+   */
+  const code = (p: string) => read(p)
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+  return !code('src/lib/store.tsx').includes('settleExchange') &&
+    !code('src/pages/ProxiCash.tsx').includes('settleExchange')
+})())
+check('the exchange screen says it does not move money',
+  /not live/.test(read('src/pages/ProxiCash.tsx')) &&
+  /no money moves/.test(read('src/pages/ProxiCash.tsx')))
+check('an exchange has no server route, so nothing can credit from it',
+  ![...read('src/lib/backend.ts').matchAll(/exchange/gi)].length)
 check('a recovery records the evidence before it moves money',
   (() => {
     // Scoped to the recovery block: release_sms_payment appears earlier in this
