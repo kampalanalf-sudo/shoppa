@@ -17,7 +17,7 @@
 //
 // These checks are on the REAL modules, injected with different env values, so
 // the answer here is the answer production will give.
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync, readdirSync, existsSync } from 'node:fs'
 import { execSync } from 'node:child_process'
 
 // The payment client is a Deno module and reads Deno.env at import time. Under
@@ -401,6 +401,26 @@ check('a failure with no message still names its cause',
  * the broken build looked identical on screen, so an old symptom read as a broken
  * fix. The build must be visible, and CI must stamp it with the real commit.
  */
+/*
+ * A function that imports its client from a CDN the other ten do not use is a
+ * function that can fail to BOOT while every other one is fine — and because a
+ * boot failure returns 503 BOOT_ERROR before any of our code runs, it looks like a
+ * network problem at the phone. sms-relay was the only esm.sh user and the only
+ * function that ever returned BOOT_ERROR. One import, pinned, for all of them.
+ */
+check('every edge function imports the client the same way',
+  (() => {
+    const dir = 'supabase/functions'
+    const specs = new Set<string>()
+    for (const name of readdirSync(dir)) {
+      const file = `${dir}/${name}/index.ts`
+      if (!existsSync(file)) continue
+      const m = read(file).match(/from '(npm:@supabase\/supabase-js@[^']+|https:\/\/esm\.sh[^']*)'/)
+      if (m) specs.add(m[1])
+    }
+    return specs.size === 1 && [...specs][0].startsWith('npm:@supabase/supabase-js@')
+  })())
+
 check('the app shows which build is installed',
   /BuildConfig\.BUILD_STAMP/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelayActivity.java')) &&
   /FB_BUILD_STAMP/.test(read('.github/workflows/android-relay.yml')))
