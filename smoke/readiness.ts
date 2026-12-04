@@ -384,6 +384,20 @@ check('the relay endpoint is defined once, with the right project ref',
 check('a pasted endpoint is repaired rather than silently 404ing',
   /normaliseEndpoint/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelayStore.java')) &&
   /normaliseEndpoint/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')))
+/*
+ * NetworkOnMainThreadException carries a null message, so the screen said only
+ * "Not sent / null" — a failure with no cause. Both halves are asserted: the
+ * sender must refuse to run on the UI thread, and a null message must never be
+ * printed as the explanation.
+ */
+check('the sender moves itself off the UI thread instead of trusting call sites',
+  /Looper\.myLooper\(\) == Looper\.getMainLooper\(\)/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')))
+check('a failure with no message still names its cause',
+  !read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')
+     .includes('String.valueOf(e.getMessage())') &&
+  /getSimpleName\(\)/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')))
+check('the test button waits for the answer instead of guessing a delay',
+  /watchForResult/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelayActivity.java')))
 check('a 404 tells the operator the URL is wrong, not the secret',
   /case 404:/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')))
 check('the ping records nothing',

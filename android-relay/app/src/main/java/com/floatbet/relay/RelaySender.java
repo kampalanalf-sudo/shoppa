@@ -2,6 +2,7 @@ package com.floatbet.relay;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.os.Looper;
 import android.util.Log;
 
 import org.json.JSONObject;
@@ -40,6 +41,10 @@ final class RelaySender {
 
     private static final String TAG = "FloatBetRelay";
 
+    /** Off the UI thread, in order, so two messages do not race each other. */
+    private static final java.util.concurrent.ExecutorService WORKER =
+            java.util.concurrent.Executors.newSingleThreadExecutor();
+
     /** How long we wait on the network before giving up and saying so. */
     private static final int TIMEOUT_MS = 20_000;
 
@@ -57,7 +62,22 @@ final class RelaySender {
         send(ctx, "__ping__", "", System.currentTimeMillis());
     }
 
+    /**
+     * Never run the network on the thread that draws the screen.
+     *
+     * Android throws NetworkOnMainThreadException for that — and the exception
+     * carries NO MESSAGE, so the screen said only "Not sent / null". That is what
+     * the Test button did: it called straight from the click handler. A caller
+     * should not have to know this rule, so the rule is enforced here rather than
+     * left to every call site to remember.
+     */
     static void send(Context ctx, String text, String from, long smsTimestamp) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            final Context app = ctx.getApplicationContext();
+            WORKER.execute(() -> send(app, text, from, smsTimestamp));
+            return;
+        }
+
         SharedPreferences prefs = RelayStore.prefs(ctx);
 
         // Repaired on use, not only on save: a value saved by an older build never
@@ -90,7 +110,7 @@ final class RelaySender {
             o.put("received_at", iso.format(new java.util.Date(smsTimestamp)));
             payload = o.toString();
         } catch (Exception e) {
-            RelayStore.record(ctx, "Could not build the request", String.valueOf(e.getMessage()), false);
+            RelayStore.record(ctx, "Could not build the request", describe(e, ""), false);
             return;
         }
 
@@ -138,10 +158,44 @@ final class RelaySender {
             }
         } catch (Exception e) {
             Log.w(TAG, "send failed", e);
-            RelayStore.record(ctx, "Not sent", String.valueOf(e.getMessage()), false);
+            RelayStore.record(ctx, "Not sent", describe(e, endpoint), false);
         } finally {
             if (conn != null) conn.disconnect();
         }
+    }
+
+    /**
+     * Explain a failed send.
+     *
+     * NetworkOnMainThreadException has a null message, and printing "null" is how a
+     * two-minute fix becomes an afternoon: the screen shows a failure with no cause,
+     * and nothing in the app hints that the fault was the calling thread. So the
+     * exception's own name is the fallback whenever its message is empty.
+     */
+    private static String describe(Exception e, String endpoint) {
+        String msg = e.getMessage();
+        String name = e.getClass().getSimpleName();
+
+        if (e instanceof android.os.NetworkOnMainThreadException) {
+            return "The app tried to use the network on the screen's thread. This is a "
+                    + "bug in the app, not in your setup — nothing you can type will fix it.";
+        }
+        if (e instanceof java.net.UnknownHostException) {
+            return "This phone cannot reach " + endpoint + " (unknown host).\n"
+                    + "Check it has mobile data or wifi, then test again.";
+        }
+        if (e instanceof java.net.SocketTimeoutException) {
+            return "The server did not answer in " + (TIMEOUT_MS / 1000) + " seconds.\n"
+                    + "The phone may have a weak signal. Try again where it can see the sky.";
+        }
+        if (e instanceof javax.net.ssl.SSLException) {
+            return "A secure connection could not be made. The phone's date may be wrong, "
+                    + "or it is on a wifi network that interferes.\n" + msg;
+        }
+        if (msg == null || msg.trim().isEmpty()) {
+            return name + " (no message). This is the app's fault, not your setup.";
+        }
+        return name + ": " + msg;
     }
 
     /**
