@@ -22,7 +22,10 @@
 export const CORS: Record<string, string> = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Headers':
-    'authorization, x-client-info, apikey, content-type, x-zengapay-signature',
+    // Both webhook signatures are allowed during the DGateway cutover: the old
+    // and new handlers coexist until the Zengapay functions are deleted, and a
+    // preflight that omits a header the caller sends fails the whole request.
+    'authorization, x-client-info, apikey, content-type, x-zengapay-signature, x-dgateway-signature',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
 }
 

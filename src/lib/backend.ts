@@ -52,6 +52,7 @@ export const ROUTES: Record<string, string> = {
   '/api/collect': 'pay?op=collect',
   '/api/disburse': 'pay?op=disburse',
   '/api/status': 'pay?op=status',
+  '/api/health': 'pay?op=health',
   '/api/session': 'pay?op=session',
   '/api/topup/claim': 'pay?op=claim',
   '/api/admin/health': 'admin-ops?op=health',

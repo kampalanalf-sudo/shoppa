@@ -54,7 +54,7 @@ function walk(dir: string, out: string[] = []): string[] {
 const strayCallers = walk(root).filter((f) => {
   if (f.includes(`${join('supabase', 'functions')}`)) return false
   const src = readFileSync(f, 'utf8')
-  return /Bearer\s+\$\{?\s*(?:secrets\.)?apiToken|ZENGAPAY_API_TOKEN\s*[,)]/.test(src) && !f.includes('smoke')
+  return /Bearer\s+\$\{?\s*(?:secrets\.)?apiToken|DGATEWAY_API_KEY\s*[,)]/.test(src) && !f.includes('smoke')
 })
 ok('nothing outside supabase/functions reads the API token',
   strayCallers.length === 0, strayCallers.map((f) => f.replace(root, '')).join(', '))
@@ -79,10 +79,13 @@ ok('there are functions to deploy', dirs.length > 0, `(${dirs.length})`)
 
 // `gift` is the public "Float Me" route: a payer with no account must be able to
 // reach it, so its absence is a deposit that can never be paid by a friend.
-for (const required of ['pay', 'play', 'gift', 'admin-ops', 'webhooks-zengapay', 'webhooks-zengapay-store']) {
+for (const required of ['pay', 'play', 'gift', 'admin-ops', 'webhooks-dgateway']) {
   ok(`${required} is a real function directory`, dirs.includes(required))
 }
-ok('no dgateway function survives', !dirs.some((d) => /dgateway/i.test(d)))
+// One payments webhook, not two. A leftover zengapay route would still be public
+// and still look like it credits wallets.
+ok('the retired zengapay webhooks are gone',
+  !dirs.includes('webhooks-zengapay') && !dirs.includes('webhooks-zengapay-store'))
 
 // A function directory without index.ts is skipped by the bundler with only a
 // warning, so the deploy goes green and the route 404s.
@@ -92,8 +95,8 @@ ok('every function directory has an index.ts', missingEntry.length === 0, missin
 // --------------------------------------------- 4. shared modules resolve ----
 
 const shared = readdirSync(join(FN_DIR, '_shared')).filter((f) => f.endsWith('.ts'))
-ok('the zengapay module is present', shared.includes('zengapay.ts'))
-ok('the dgateway module is gone', !shared.includes('dgateway.ts'))
+ok('the dgateway module is present', shared.includes('dgateway.ts'))
+ok('the zengapay module is gone', !shared.includes('zengapay.ts'))
 
 // The bundler inlines each `../_shared/x` import into the function file. If one
 // is missed, the uploaded function keeps a relative import that Deno cannot
@@ -107,9 +110,14 @@ if (existsSync(DIST)) {
   ok('no bundle keeps a relative import after flattening', leftover.length === 0, leftover.join(', '))
 
   // The money paths must actually carry the shared client with them.
-  const wh = readFileSync(join(DIST, 'webhooks-zengapay.ts'), 'utf8')
-  ok('the webhook bundle contains the ZENGAPAY signature check', wh.includes('x-zengapay-signature'))
-  ok('the webhook bundle contains the signed-string builder', /transactionReference\}\$\{String\(data\.msisdn\)/.test(wh) || wh.includes('webhookSignedPayload'))
+  const wh = readFileSync(join(DIST, 'webhooks-dgateway.ts'), 'utf8')
+  ok('the webhook bundle verifies the X-DGateway-Signature header', /x-dgateway-signature/i.test(wh))
+  ok('the webhook bundle contains the HMAC over the raw body',
+    /verifyWebhookSignature/.test(wh) && /crypto\.subtle/.test(wh))
+  // The bundle must refuse BEFORE parsing: reading req.json() first would mean a
+  // forged body is parsed by the same code path that trusted bodies use.
+  ok('and it verifies before it parses',
+    wh.indexOf('verifyWebhookSignature') < wh.indexOf('JSON.parse(raw)'))
 } else {
   ok('supabase/.dist exists (run the bundler first)', false)
 }

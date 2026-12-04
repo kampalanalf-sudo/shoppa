@@ -27,8 +27,8 @@
 import { CORS, json, readEnv } from '../_shared/http.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4'
 import {
-  GatewayError, assertLiveSafety, collectPayment, normalizePhone,
-} from '../_shared/zengapay.ts'
+  DgwError, dgwCollectPayment, isPayablePhone, paymentReadiness,
+} from '../_shared/dgateway.ts'
 
 const env = (key: string) => readEnv(key)
 
@@ -67,18 +67,24 @@ async function pay(req: Request) {
   const body = await req.json().catch(() => null) as Record<string, unknown> | null
   if (!body) return json({ error: 'invalid JSON body' }, 400)
 
-  try { assertLiveSafety() } catch (e) {
-    const err = e as GatewayError
-    return json({ error: err.message, code: err.code }, err.httpStatus)
+  const readiness = paymentReadiness()
+  if (!readiness.ready) {
+    return json({ error: readiness.blockers.join(' '), code: 'NOT_CONFIGURED' }, 503)
   }
 
   const code = cleanCode(body.code)
   if (!CODE_SHAPE.test(code)) return json({ error: 'That is not a deposit code.' }, 400)
 
-  // The payer's own number. This is the only number charged, and it is the only
-  // personal data this route accepts.
-  const phone = normalizePhone(String(body.phone || ''))
-  if (!phone) {
+  /*
+   * The payer's own number. This is the only number charged, and the only personal
+   * data this route accepts.
+   *
+   * Passed through exactly as typed — `07…`, `2567…` and `+2567…` are all
+   * acceptable and DGateway normalises. Stripping it here is how a charge lands on
+   * the wrong wallet.
+   */
+  const phone = String(body.phone || '').trim()
+  if (!isPayablePhone(phone)) {
     return json({ error: 'Enter the mobile money number to pay from, e.g. 0758 443 666.' }, 400)
   }
 
@@ -107,12 +113,13 @@ async function pay(req: Request) {
   const orderId = `GIFT-${code}-${Date.now().toString(36).toUpperCase()}`
 
   try {
-    const tx = await collectPayment({
+    const tx = await dgwCollectPayment({
       amount,
       currency,
-      phone_number: phone,
+      phone,
       description: `FloatBet deposit ${code}`,
-      order_id: orderId,
+      callbackUrl: `${env('SUPABASE_URL').replace(/\/$/, '')}/functions/v1/webhooks-dgateway`,
+      metadata: { code, order_id: orderId },
     })
 
     /*
@@ -157,7 +164,7 @@ async function pay(req: Request) {
       message: 'Check the paying phone and approve the prompt.',
     })
   } catch (e) {
-    const err = e as GatewayError
+    const err = e as DgwError
     // `record_sponsor_collect` refuses a paid/expired code before we get here,
     // but the provider can also refuse; both are a 4xx/5xx with their own words.
     return json({ error: err.message, code: err.code }, err.httpStatus || 502)

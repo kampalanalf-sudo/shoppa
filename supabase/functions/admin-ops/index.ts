@@ -25,10 +25,9 @@
 import { CORS, json, readEnv } from '../_shared/http.ts'
 import { parseMtnSms } from '../_shared/mtn-sms.ts'
 import { createClient } from 'npm:@supabase/supabase-js@2.45.4'
-import { hasFixedEgress,
-  GatewayError, disbursePayment, normalizePhone, assertLiveSafety, paymentReadiness,
-  checkIpAllowed,
-} from '../_shared/zengapay.ts'
+import {
+  DgwError, dgwDisbursePayment, isPayablePhone, paymentReadiness, walletBalance,
+} from '../_shared/dgateway.ts'
 
 /** Env var, trimmed. Missing becomes '' and never the string "undefined". */
 const env = (key: string) => readEnv(key)
@@ -291,49 +290,53 @@ async function health(): Promise<Response> {
       label: 'Card & mobile-money deposits',
       state: p.blockers.length === 0 ? 'ok' : 'bad',
       detail: p.blockers.length === 0
-        ? `live, ${p.mode} — collections and checkouts enabled`
+        ? `${p.mode} mode — collections, cards and payouts enabled`
         : p.blockers.join('; '),
     })
   }
 
   // ------------------------------------------------ can we actually pay OUT --
-  // Deposits and payouts fail differently, and only one of them was checked.
-  // ZENGAPAY whitelists transfers and checkout by IP but not collections, so
-  // this platform took two real deposits while every withdrawal was refused
-  // with "Connection refused from unauthorized host". Nothing on screen said
-  // so: the first sign was a player asking where their money went.
+  // Deposits and payouts fail differently, and only one of them used to be
+  // checked. The old rail whitelisted transfers and checkout by IP but not
+  // collections, so this platform took two real deposits while every withdrawal
+  // was refused with "Connection refused from unauthorized host" — and nothing on
+  // screen said so. The first sign was a player asking where their money went.
   //
-  // A read of /account is whitelisted exactly like /transfers, so this is a
-  // real answer rather than an inference. Skipped when there is no token at
-  // all, because the payments check already reports that.
+  // DGateway has no IP whitelist: a payout succeeds if the wallet holds enough and
+  // the line is up. So the honest check is the wallet balance, read from the same
+  // endpoint the payout path draws on. Skipped when there is no key at all, since
+  // the payments check already reports that.
   {
     const p = paymentReadiness()
-    if (!p.blockers.some((b) => /API_TOKEN is not set/.test(b))) {
-      const ip = await checkIpAllowed()
-      checks.push({
-        key: 'payouts',
-        label: 'Withdrawals (payout IP whitelist)',
-        state: ip.allowed ? 'ok' : 'bad',
-        detail: ip.allowed
-          ? 'this server\'s IP is whitelisted for transfers'
-          : hasFixedEgress()
-            ? `ZENGAPAY refuses this server${ip.ip ? ` (${ip.ip})` : ''} even through ` +
-              'the fixed-egress proxy. The proxy\'s own address is probably not ' +
-              'whitelisted at ZENGAPAY — that is the address to add, not this one.'
-            : `ZENGAPAY refuses this server${ip.ip ? ` (${ip.ip})` : ''}. ` +
-            /*
-             * "Add that IP" was the old advice and it cannot hold: this host has
-             * no static egress address, so the address that was refused is not
-             * the address the next request uses. Say that here rather than send
-             * an operator round the same loop a third time.
-             */
-            'This host has no fixed outbound address, so whitelisting the ' +
-            'address above is not a lasting fix. Payouts stay blocked until ' +
-            'outbound calls go through a fixed-egress proxy. ' +
-            'Deposits still work; withdrawals will keep failing.',
-      })
+    if (p.mode !== 'unconfigured') {
+      try {
+        const wallets = await walletBalance()
+        const ugx = wallets.filter((w) => w.currency === 'UGX')
+        const total = ugx.reduce((sum, w) => sum + w.balance, 0)
+        checks.push({
+          key: 'payouts',
+          label: 'Withdrawals (provider wallet balance)',
+          state: total > 0 ? 'ok' : 'bad',
+          detail: total > 0
+            ? `UGX ${total.toLocaleString()} available across ${ugx.length} line(s)`
+            : 'The provider wallet holds no UGX, so a withdrawal will be refused with ' +
+              'INSUFFICIENT_BALANCE. Top it up in the DGateway console. ' +
+              'Deposits still work; withdrawals will keep failing.',
+        })
+      } catch (e) {
+        const err = e as DgwError
+        checks.push({
+          key: 'payouts',
+          label: 'Withdrawals (provider wallet balance)',
+          state: 'warn',
+          // A balance we cannot read is not proof of anything, so this is a warn:
+          // the payments check above decides whether the rail is usable at all.
+          detail: `could not read the provider wallet (${err.code || 'error'}): ${err.message}`,
+        })
+      }
     }
   }
+
 
   return json({ checks, overall: worst, checked_at: new Date(now).toISOString() })
 }
@@ -512,30 +515,24 @@ async function actions(req: Request, admin: string): Promise<Response> {
           if (co.kind !== 'momo') {
             return json({ error: 'only mobile-money payouts can be sent from here' }, 400)
           }
-          const phone = normalizePhone(co.phone || '')
-          if (!phone) return json({ error: 'this cashout has no usable phone number' }, 400)
-
-          try {
-            assertLiveSafety()
-          } catch (e) {
-            const err = e as GatewayError
-            return json({ error: err.message, code: err.code }, err.httpStatus)
+          // Passed through as stored, not rewritten: 07…, 2567… and +2567… are
+          // all valid and DGateway normalises.
+          const phone = String(co.phone || '').trim()
+          if (!isPayablePhone(phone)) {
+            return json({ error: 'this cashout has no usable phone number' }, 400)
           }
 
           let reference: string
           let provider: string | null
           try {
-            const tx = await disbursePayment({
-              amount: Number(co.ugx), currency: 'UGX', phone_number: phone,
+            const tx = await dgwDisbursePayment({
+              amount: Number(co.ugx), currency: 'UGX', phone,
               description: 'FloatBet withdrawal',
-              // Unique per payout: ZENGAPAY rejects a repeat, which stops an
-              // admin double-tap paying a cashout twice.
-              order_id: `ADMIN-${String(co.id).slice(0, 8)}-${Date.now().toString(36)}`,
             })
             reference = tx.reference
             provider = tx.provider ?? null
           } catch (e) {
-            const err = e as GatewayError
+            const err = e as DgwError
             console.error('admin cashout disbursement failed', err.message)
             return json(
               { error: `The provider did not accept the payout: ${err.message}. Nothing was marked paid.`, code: err.code },

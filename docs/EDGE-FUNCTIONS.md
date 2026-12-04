@@ -21,8 +21,7 @@ wins.
 | `GET /api/admin/{health,cashouts,audit,lookup,players,parked}` | `admin-ops?op=…` | JWT + `profiles.is_admin` |
 | `POST /api/admin/{actions,parked}` | `admin-ops?op=…` | JWT + `profiles.is_admin` |
 | `POST ?op=checkout` on `pay` | `pay?op=checkout` | caller's JWT |
-| `webhooks-zengapay` | `webhooks-zengapay` | `X-ZENGAPAY-SIGNATURE`, HMAC over reference+msisdn+amount |
-| `webhooks-zengapay-store` | `webhooks-zengapay-store` | same |
+| `webhooks-dgateway` | `webhooks-dgateway` | `X-DGateway-Signature`, HMAC-SHA256 over the RAW body |
 | `GET /api/feed/sports` | `feed-sports` | `CRON_SECRET` bearer, or admin JWT |
 | `GET/POST /api/feed/settle` | `feed-settle` | same |
 | `GET/POST /api/feed/sync` | `feed-sync` | same |
@@ -67,7 +66,7 @@ Not an oversight. Each is rejected for a specific reason:
   importantly, `admin-ops` cannot answer the difference between *401 not signed
   in* and *403 signed in but not an admin*, which the admin screens display
   differently.
-- **`webhooks-*`** are called by ZENGAPAY, which has no Supabase JWT. The signature
+- **`webhooks-*`** are called by DGateway, which has no Supabase JWT. The signature
   signature over the raw body is the only gate that can admit them. It fails
   closed: no secret configured means every webhook is rejected.
 - **`feed-*`** accept either `Authorization: Bearer <CRON_SECRET>` or an admin's
@@ -101,7 +100,7 @@ The shared modules are single-source on purpose:
 | Module | Contents |
 |---|---|
 | `_shared/http.ts` | `CORS`, `json`, `preflight`, `readEnv` |
-| `_shared/zengapay.ts` | the ZENGAPAY client, HMAC verification, money guards, checkout sessions |
+| `_shared/dgateway.ts` | the DGateway client, HMAC verification, money guards, readiness, rails |
 | `_shared/oddsfeed.ts` | The Odds API client, margin, x100 conversion |
 
 Two copies of `const CORS` in one bundle is a duplicate declaration at best and a
@@ -132,17 +131,17 @@ taken with no way to verify the webhook is money taken and never credited.
 
 ---
 
-## 6. Webhook URL to give ZENGAPAY
+## 6. Webhook URL to give DGateway
 
 ```
-https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/webhooks-zengapay
+https://dtroufrfavmjldtlprpn.supabase.co/functions/v1/webhooks-dgateway
 ```
 
-Set this once in ZENGAPAY's dashboard (Developer Settings → Webhook URL). It is
-**not** sent per request any more, so nothing in the code can set it for you. If
-the dashboard still points at the old host, payments will be taken and nothing
-will credit — so this
-is a step to do *before* switching the domain, not after.
+The money functions also send this URL **per request** as `callback_url`, so a
+stale dashboard value cannot point the money at the wrong host. Register it in the
+console anyway (My Apps → Settings → Webhook URL) so its own test button works.
+Registering it *before* switching traffic over is still the right order: a webhook
+that arrives before the secret is set is a payment nothing can verify.
 
 ---
 
@@ -168,7 +167,7 @@ build instead of reaching a player.
   at GitHub Pages (four A records, see `docs/GO-LIVE.md`), none of this is
   visible on the domain. Doing the port first means the DNS switch cannot break
   payments.
-- **ZENGAPAY secrets** are not set in the Supabase project. Payments will deploy
+- **DGateway secrets** are not set in the Supabase project. Payments will deploy
   and return `PAYMENT_NOT_CONFIGURED` until they are.
 - **The scheduler.** `feed-sync` and `feed-settle` need something to call them.
   The Vercel cron is gone (`vercel.json` no longer declares one — a cron on a

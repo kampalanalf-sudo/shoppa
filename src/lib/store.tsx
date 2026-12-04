@@ -885,7 +885,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
    *
    * A local function that increases a balance without a payment is not a
    * deposit flow with a bug in it; it is a money printer. Balances are now only
-   * ever credited by the server, after ZENGAPAY confirms a payment, through
+   * ever credited by the server, after DGateway confirms a payment, through
    * apply_gateway_result.
    */
 

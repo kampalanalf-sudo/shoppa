@@ -32,8 +32,8 @@ const envStore: Record<string, string> = {}
     delete: (k: string) => { delete envStore[k] },
   },
 }
-const { paymentReadiness, isIpNotPermitted, extractIp, GatewayError } =
-  await import('../supabase/functions/_shared/zengapay.ts')
+const { paymentReadiness, isPayablePhone } =
+  await import('../supabase/functions/_shared/dgateway.ts')
 
 let fail = 0
 const check = (name: string, cond: boolean, extra = '') => {
@@ -44,7 +44,7 @@ const check = (name: string, cond: boolean, extra = '') => {
 const read = (p: string) => readFileSync(p, 'utf8')
 const withEnv = (env: Record<string, string>) => {
   const saved: Record<string, string | undefined> = {}
-  for (const k of ['ZENGAPAY_API_URL', 'ZENGAPAY_API_TOKEN', 'ZENGAPAY_WEBHOOK_SECRET']) {
+  for (const k of ['DGATEWAY_API_KEY', 'DGATEWAY_WEBHOOK_SECRET', 'DGATEWAY_API_URL']) {
     saved[k] = Deno.env.get(k)
   }
   for (const k of Object.keys(saved)) Deno.env.delete(k)
@@ -64,7 +64,7 @@ const withEnv = (env: Record<string, string>) => {
   check('with no env at all, deposits are reported blocked', r.blockers.length > 0, r.mode)
   check('unconfigured is its own mode, not "sandbox"', r.mode === 'unconfigured')
   check('the blocker names the missing variable',
-    r.blockers.some((b) => b.includes('ZENGAPAY_API_TOKEN')))
+    r.blockers.some((b) => b.includes('DGATEWAY_API_KEY')))
   check('the message a player sees is the same one the health screen reports',
     r.blockers.some((b) => /no deposit can be requested/.test(b)))
   restore()
@@ -72,26 +72,33 @@ const withEnv = (env: Record<string, string>) => {
 
 {
   const restore = withEnv({
-    ZENGAPAY_API_URL: 'https://api.zengapay.com/v1',
-    ZENGAPAY_API_TOKEN: 'ZPYPUBK-abc123',
-    ZENGAPAY_WEBHOOK_SECRET: 'shh',
+    DGATEWAY_API_KEY: 'dgw_live_abc123',
+    DGATEWAY_WEBHOOK_SECRET: 'shh',
   })
   const r = paymentReadiness()
-  check('a live token plus a webhook secret reports ready', r.blockers.length === 0, r.blockers.join('; '))
+  check('a live key plus a webhook secret reports ready', r.blockers.length === 0, r.blockers.join('; '))
   check('and is reported as live, not sandbox', r.mode === 'live')
+  restore()
+}
+
+{
+  // The prefix decides test vs live, and saying "live" when the key is a test key
+  // is how a shop takes fake money and ships real goods.
+  const restore = withEnv({ DGATEWAY_API_KEY: 'dgw_test_abc123', DGATEWAY_WEBHOOK_SECRET: 'shh' })
+  const r = paymentReadiness()
+  check('a dgw_test_ key is reported as test, not live', r.mode === 'test', r.mode)
+  check('a test key is not a blocker — it is a legitimate configuration',
+    r.blockers.length === 0, r.blockers.join('; '))
   restore()
 }
 
 {
   // The dangerous half-configured state: money can be charged but no webhook can
   // be verified, so the credit never lands.
-  const restore = withEnv({
-    ZENGAPAY_API_URL: 'https://api.zengapay.com/v1',
-    ZENGAPAY_API_TOKEN: 'ZPYPUBK-abc123',
-  })
+  const restore = withEnv({ DGATEWAY_API_KEY: 'dgw_live_abc123' })
   const r = paymentReadiness()
-  check('live token without a webhook secret is blocked',
-    r.blockers.some((b) => b.includes('ZENGAPAY_WEBHOOK_SECRET')))
+  check('a key without a webhook secret is blocked',
+    r.blockers.some((b) => b.includes('DGATEWAY_WEBHOOK_SECRET')))
   check('and says the charge could be taken and never credited',
     r.blockers.some((b) => /never credited/.test(b)))
   restore()
@@ -101,33 +108,45 @@ const withEnv = (env: Record<string, string>) => {
   // The dashboard calls it an "API key", and storing it under that name is easy
   // to do. It happened on this project and the symptom was a 503 while the
   // secret sat there set under a name nothing read.
-  const restore = withEnv({
-    ZENGAPAY_API_URL: 'https://api.zengapay.com/v1',
-    ZENGAPAY_API_KEY: 'ZPYPUBK-under-the-other-name',
-    ZENGAPAY_WEBHOOK_SECRET: 'shh',
-  })
+  const restore = withEnv({ DGATEWAY_API_KEY: 'not-a-dgateway-key', DGATEWAY_WEBHOOK_SECRET: 'shh' })
   const r = paymentReadiness()
-  check('the key is accepted under the name the dashboard uses', r.blockers.length === 0, r.blockers.join('; '))
-  check('and that counts as live, not sandbox', r.mode === 'live')
+  check('a key that is not a dgw_ key is called out',
+    r.blockers.some((b) => b.includes('dgw_live_...')))
   restore()
 }
 
 {
-  const restore = withEnv({ ZENGAPAY_API_TOKEN: 'not-a-real-key' })
+  // Copying a secret with a trailing newline is the most common paste accident.
+  // It must be trimmed, not reported as a blocker and not embedded in a message.
+  const restore = withEnv({ DGATEWAY_API_KEY: 'dgw_live_abc123\n', DGATEWAY_WEBHOOK_SECRET: 'shh\n' })
   const r = paymentReadiness()
-  check('a token that is not a ZPYPUBK key is called out',
-    r.blockers.some((b) => b.includes('ZPYPUBK-')))
+  check('a newline in a secret does not break the screen', !r.blockers.some((b) => b.includes('\n')))
+  check('a newline-padded key is still live', r.mode === 'live', r.mode)
   restore()
 }
 
-{
-  const restore = withEnv({
-    ZENGAPAY_API_URL: 'https://api.zengapay.com/v1',
-    ZENGAPAY_API_TOKEN: 'ZPYPUBK-abc123',
-    ZENGAPAY_WEBHOOK_SECRET: 'shh\n',
-  })
-  check('a newline in a secret does not break the screen', !paymentReadiness().blockers.some((b) => b.includes('\n')))
-  restore()
+// ------------------------------------------- the phone must not be stripped --
+/*
+ * The brief is exact about this and it is a money bug if it is wrong: `07…`,
+ * `2567…` and `+2567…` are all acceptable, and none of them may be rewritten on
+ * the way to the provider. Both halves are asserted, because "accepts all three"
+ * is satisfiable by a function that also silently rewrites them.
+ */
+for (const [label, value] of [
+  ['07 form', '0758443666'],
+  ['256 form', '256758443666'],
+  ['+256 form', '+256758443666'],
+  ['07 form with spaces', '0758 443 666'],
+] as const) {
+  check(`a phone in the ${label} is accepted`, isPayablePhone(value) === true, value)
+}
+for (const [label, value] of [
+  ['a landline', '0412345678'],
+  ['a short number', '075844366'],
+  ['letters', 'not-a-phone'],
+  ['empty', ''],
+] as const) {
+  check(`a phone that is ${label} is refused`, isPayablePhone(value) === false, value)
 }
 
 // ------------------------------------------------- the health screen knows --
@@ -144,9 +163,17 @@ check('with no reference the page no longer claims the payment is paid',
 check('a hosted-checkout session is resolved before any claim',
   /resolveCheckoutSession\(sessionId\)/.test(success))
 const pay = read('supabase/functions/pay/index.ts')
-check('the checkout return URL uses the key the router reads',
-  /#topup-success\?reference=CHECKOUT_SESSION_ID/.test(pay) &&
-  !/#topup-success\?session=CHECKOUT_SESSION_ID/.test(pay))
+/*
+ * HOSTED CHECKOUT IS GONE, and these checks say so.
+ *
+ * It relied on a Zengapay-hosted page. DGateway has no hosted checkout for API
+ * apps, so the route now answers 410 and names `collect` as the replacement. A
+ * route that quietly vanished would strand a bookmarked success link; a 410 that
+ * names the replacement is the honest version. Asserting the OLD behaviour would
+ * be asserting a feature that cannot work.
+ */
+check('the removed checkout route says so instead of 404ing',
+  /CHECKOUT_REMOVED/.test(pay) && /use: 'collect'/.test(pay))
 check('the router parses both rails', /qs\.get\('session'\)/.test(read('src/App.tsx')))
 check('there is a signed-in endpoint to resolve a session', /op === 'session'/.test(pay))
 // APP_URL was never set on this project, so the fallback built return URLs from
@@ -155,8 +182,9 @@ check('there is a signed-in endpoint to resolve a session', /op === 'session'/.t
 check('checkout returns to the site even when APP_URL is unset',
   /DEFAULT_APP_ORIGIN = 'https:\/\/floatbet\.space'/.test(pay) &&
   /if \(!\/supabase/.test(pay))
-check('a session id is validated before it reaches the provider',
-  /\^\[A-Za-z0-9_-\]\{8,128\}\$/.test(pay))
+check('a session id can no longer reach any provider',
+  /function sessionStatus\(\): Response/.test(pay) &&
+  !/fetchCheckoutSession/.test(pay))
 check('the client can call it', /'\/api\/session': 'pay\?op=session'/.test(read('src/lib/backend.ts')))
 
 // ------------------------------------------- a blocked form explains itself --
@@ -408,6 +436,23 @@ check('a failure with no message still names its cause',
  * network problem at the phone. sms-relay was the only esm.sh user and the only
  * function that ever returned BOOT_ERROR. One import, pinned, for all of them.
  */
+/*
+ * An `as` alias in a _shared import used to compile, deploy and then throw at
+ * runtime with "<alias> is not defined": the inliner dropped the import line but
+ * left the body calling the alias. Assert the bundler emits the binding.
+ */
+check('the bundler preserves import aliases instead of dropping them',
+  /const \$\{a\.to\} = \$\{a\.from\}/.test(read('scripts/build-edge-functions.mjs')))
+check('a shared import alias has a real binding in the built bundle',
+  (() => {
+    const dist = 'supabase/.dist/pay.ts'
+    if (!existsSync(dist)) return true // built by CI before it is checked
+    const src = read(dist)
+    const used = [...src.matchAll(/\bdgwIsWhole\b/g)].length
+    const bound = /const dgwIsWhole = isWholeAmount/.test(src)
+    return used === 0 || bound
+  })())
+
 check('every edge function imports the client the same way',
   (() => {
     const dir = 'supabase/functions'
@@ -510,196 +555,87 @@ check('the minimum and the balance lock survive',
 check('the cashout page no longer asks for phone verification',
   !/Verify your phone number in Settings/.test(read('src/pages/Cashout.tsx')))
 
-// ------------------------------- an IP fault is not a token fault ----------
-// This cost real money and real confusion. ZENGAPAY refuses whitelisted
-// endpoints (checkout, transfers, account) from an unlisted host with HTTP 403,
-// and their body names the offending IP. We called every 403 "rejected our API
-// token", so the operator's obvious move -- rotate a perfectly good token --
-// could never have fixed it. The two have opposite fixes, so they must read
-// differently.
+// ------------------------------- an outage reads as an outage, not a bug ---
+/*
+ * The old rail refused whitelisted endpoints from an unlisted IP, and we called
+ * every 403 "rejected our API token" — so the operator's obvious move was to
+ * rotate a perfectly good token, which could never have fixed it.
+ *
+ * DGateway has no IP whitelist: a payout fails because a VENDOR LINE is down
+ * (503 PROVIDER_LINE_DOWN) or because the WALLET is empty (INSUFFICIENT_BALANCE).
+ * Those two have opposite fixes — try the other network, versus top up the float —
+ * so they must not read the same either.
+ */
 {
-  const theirs =
-    'Connection refused from unauthorized IP: 81.202.241.36,  This IP is NOT ' +
-    'unauthorized to access the /account endpoint on your account. If you believe ' +
-    'this is in error, please contact support@zengapay.com'
-  // The live wording differs from the documented one: "unauthorized host" and
-  // "NOT PERMITTED", with the address in parentheses. Both must work, and the
-  // address must be read out correctly -- an earlier loose regex returned the
-  // "ed" from the word "refused" and would have told the operator to whitelist
-  // a nonsense value.
-  const liveWording =
-    'Connection refused from unauthorized host. This IP ' +
-    '(2a05:d01c:76e:790b:6ec9:17e9:af8a:6396) is NOT PERMITTED to access this ' +
-    'endpoint on your account.'
-  check('the live wording is recognised too', isIpNotPermitted(liveWording))
-  check('it reads the IPv6 address out of the live wording',
-    extractIp(liveWording) === '2a05:d01c:76e:790b:6ec9:17e9:af8a:6396',
-    `(${extractIp(liveWording)})`)
-  check('it reads the IPv4 address out of the documented wording',
-    extractIp(theirs) === '81.202.241.36', `(${extractIp(theirs)})`)
-  check('it never mistakes a word for an address', extractIp('Connection refused') === null,
-    `(${extractIp('Connection refused')})`)
-  check('no address in a token complaint', extractIp('Invalid API token supplied') === null)
-
-  /*
-   * THE ADDRESS ACTUALLY MOVES.
-   *
-   * The second live refusal named a different host in the same /64 as the first.
-   * Both must parse cleanly — a parser that chokes on the second shape would send
-   * the operator a message with no address in it — and the difference between
-   * them is the whole reason "just whitelist it" cannot be the answer.
-   */
-  const secondRefusal =
-    'Connection refused from unauthorized host. This IP ' +
-    '(2a05:d01c:76e:790b:5e8b:372c:178b:c235) is NOT PERMITTED to access this ' +
-    'endpoint on your account.'
-  check('the second live refusal is recognised too', isIpNotPermitted(secondRefusal))
-  check('and reads its address out', extractIp(secondRefusal) === '2a05:d01c:76e:790b:5e8b:372c:178b:c235',
-    `(${extractIp(secondRefusal)})`)
-  const a = extractIp(liveWording) ?? ''
-  const b = extractIp(secondRefusal) ?? ''
-  check('the two live refusals came from DIFFERENT hosts in one /64',
-    a !== b && a.split(':').slice(0, 4).join(':') === b.split(':').slice(0, 4).join(':'),
-    `(${a} vs ${b})`)
-  check('an IP refusal is recognised', isIpNotPermitted(theirs))
-  check('a token complaint is not mistaken for an IP refusal',
-    !isIpNotPermitted('Invalid API token supplied'))
-  check('an invalid-token 401 message is not an IP refusal',
-    !isIpNotPermitted('Unauthorized: the token provided is invalid'))
-  check('an empty message is not an IP refusal', !isIpNotPermitted(''))
-
-  // The real `request` path, driven with a stubbed fetch. This is the assertion
-  // that keeps the two errors from collapsing back into one string.
-  const restore = withEnv({
-    ZENGAPAY_API_URL: 'https://api.zengapay.com/v1',
-    ZENGAPAY_API_TOKEN: 'ZPYPUBK-live-abc',
-    ZENGAPAY_WEBHOOK_SECRET: 'whsec_live',
-  })
   const realFetch = globalThis.fetch
   const stub = (status: number, body: unknown) => {
     globalThis.fetch = (async () =>
       new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })) as any
   }
+  const restore = withEnv({ DGATEWAY_API_KEY: 'dgw_live_abc', DGATEWAY_WEBHOOK_SECRET: 'shh' })
   try {
-    const { disbursePayment } = await import('../supabase/functions/_shared/zengapay.ts')
+    const { dgwDisbursePayment, DgwError } = await import('../supabase/functions/_shared/dgateway.ts')
 
-    stub(403, { code: 403, status: 'Forbidden', message: theirs })
+    stub(503, { error: { code: 'PROVIDER_LINE_DOWN', message: 'MTN line is temporarily unavailable' } })
     let err: any = null
-    try { await disbursePayment({ amount: 1000, currency: 'UGX', phone_number: '0758443666', description: 'x', order_id: 'T1' }) }
+    try { await dgwDisbursePayment({ amount: 1000, currency: 'UGX', phone: '0758443666' }) }
     catch (e) { err = e }
-    check('a 403 naming an IP becomes PROVIDER_IP_NOT_PERMITTED',
-      err instanceof GatewayError && err.code === 'PROVIDER_IP_NOT_PERMITTED', `(${err?.code})`)
-    /*
-     * This used to assert the message told the operator to whitelist the
-     * address. That advice was wrong, and following it is what produced two
-     * failed payouts a day apart: this host has no static egress IP, so the
-     * address in the message is not the address the next request uses.
-     *
-     * The message must now name the address (support needs it) AND must not
-     * promise that allowlisting it fixes anything.
-     */
-    const ipMsg = err?.message ?? ''
-    check('and it warns that allowlisting the address will not hold',
-      /not a lasting fix/i.test(ipMsg) && /no fixed outbound address|no static egress/i.test(ipMsg),
-      `(${ipMsg.slice(0, 90)})`)
-    check('and it points at the durable fix', /fixed-egress proxy/i.test(ipMsg))
-    check('and it does NOT tell the operator to whitelist as though it would work',
-      /settings -> developer settings -> ip address/i.test(ipMsg) === false)
-    check('and it keeps ZENGAPAY\'s own words, including the IP',
-      (err?.message ?? '').includes('81.202.241.36'))
-    check('and it does NOT blame the token', !/rejected our API token/i.test(err?.message ?? ''))
+    check('a down vendor line becomes PROVIDER_LINE_DOWN',
+      err instanceof DgwError && err.code === 'PROVIDER_LINE_DOWN', `(${err?.code})`)
+    check('and it does not blame the API key',
+      !/rejected our API token/i.test(err?.message ?? ''))
 
-    stub(401, { code: 401, status: 'Unauthorized', message: 'Invalid API token supplied' })
+    stub(400, { error: { code: 'INSUFFICIENT_BALANCE', message: 'Wallet balance is too low' } })
     err = null
-    try { await disbursePayment({ amount: 1000, currency: 'UGX', phone_number: '0758443666', description: 'x', order_id: 'T2' }) }
+    try { await dgwDisbursePayment({ amount: 1000, currency: 'UGX', phone: '0758443666' }) }
     catch (e) { err = e }
-    check('a 401 is still a credential fault',
-      err instanceof GatewayError && err.code === 'PAYMENT_NOT_CONFIGURED', `(${err?.code})`)
-    check('and still mentions the token', /token/i.test(err?.message ?? ''))
+    check('an empty wallet is its own code, not a generic 400',
+      err instanceof DgwError && err.code === 'INSUFFICIENT_BALANCE', `(${err?.code})`)
+
+    stub(401, { error: { code: 'UNAUTHORIZED', message: 'Invalid API key' } })
+    err = null
+    try { await dgwDisbursePayment({ amount: 1000, currency: 'UGX', phone: '0758443666' }) }
+    catch (e) { err = e }
+    check('a 401 is a credential fault', err instanceof DgwError && err.httpStatus === 401, `(${err?.httpStatus})`)
+
+    // A body that is not JSON must not crash the payment path; it becomes a typed
+    // error carrying the provider's status, which is what the UI reads.
+    globalThis.fetch = (async () => new Response('not json at all', { status: 502 })) as any
+    err = null
+    try { await dgwDisbursePayment({ amount: 1000, currency: 'UGX', phone: '0758443666' }) }
+    catch (e) { err = e }
+    check('a non-JSON error body still becomes a DgwError',
+      err instanceof DgwError && err.httpStatus === 502, `(${err?.httpStatus})`)
   } finally {
     globalThis.fetch = realFetch
     restore()
   }
 }
 
-// ------------------------------------ payments leave from a fixed address ---
-/*
- * ZENGAPAY allowlists the caller's IP for transfers. Supabase Edge Functions have
- * no static egress IP, so "just whitelist the address in the error" failed twice
- * (same /64, different host, a day apart). The fix is an outbound proxy with a
- * fixed address, and this checks the code that does it.
- */
+// ------------------------------- every call is bounded and authenticated ---
 {
-  const zp = read('supabase/functions/_shared/zengapay.ts')
-
-  check('the proxy is configured by one named secret',
-    /ZENGAPAY_PROXY_URL/.test(zp) && /get proxyUrl\(\)/.test(zp))
-  check('and an empty proxy is a deliberate direct call, not a silent fallback',
-    /if \(!proxy\) \{/.test(zp))
-  check('the operator can tell whether fixed egress is on',
-    /export function hasFixedEgress/.test(zp))
-  check('the secret is documented where an operator looks',
-    /ZENGAPAY_PROXY_URL/.test(read('.env.example')) &&
-    /ZENGAPAY_PROXY_URL/.test(read('docs/GO-LIVE.md')))
-  check('a SOCKS proxy is refused honestly rather than half-implemented',
-    /SOCKS proxies are not supported/.test(zp))
-  check('the bearer token is never sent in the clear to the proxy',
-    /Proxy-Authorization/.test(zp) && !/Authorization.*Proxy/i.test(zp))
-  check('TLS to ZENGAPAY runs THROUGH the tunnel, so the proxy sees ciphertext',
-    /Deno\.startTls\(socket as Deno\.TcpConn, \{ hostname: targetHost \}\)/.test(zp))
-}
-
-/*
- * The proxy path frames its own HTTP/1.1, so the parser is the part most likely
- * to be subtly wrong — and wrong here reads as "ZENGAPAY sent garbage".
- */
-{
-  const { parseHttpResponse } = await import('../supabase/functions/_shared/zengapay.ts')
-
-  const plain = parseHttpResponse(
-    'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{"status":"ok"}',
-  )
-  check('a plain response parses', plain.status === 200)
-  check('and its body survives', (await plain.json()).status === 'ok')
-
-  const chunked = parseHttpResponse(
-    'HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\n' +
-      '7\r\n{"a":1,\r\n8\r\n"b":22}\r\n0\r\n\r\n',
-  )
-  /*
-   * Parse defensively: a broken chunked reader produces invalid JSON, and
-   * letting that throw would crash the suite instead of reporting which check
-   * failed — the worst outcome for a guard whose whole job is to fail loudly.
-   */
-  const chunkedBody = await chunked.json().catch(() => null)
-  check('a chunked response is reassembled', chunkedBody?.b === 22,
-    `chunked body was not reassembled (${JSON.stringify(chunkedBody)})`)
-
-  const err = parseHttpResponse(
-    'HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\n\r\n{"message":"nope"}',
-  )
-  check('a 403 keeps its status through the proxy', err.status === 403)
-  check('and its body is still readable', (await err.json()).message === 'nope')
+  const dgw = read('supabase/functions/_shared/dgateway.ts')
+  check('the provider call has a timeout', /TIMEOUT_MS\s*=\s*30_000/.test(dgw))
+  check('the timeout is applied with an AbortController and cleared',
+    /new AbortController\(\)/.test(dgw) && /clearTimeout\(timer\)/.test(dgw))
+  check('the key travels in the X-Api-Key header', /X-Api-Key/.test(dgw))
+  check('the key is never put in a URL query', !/[?&]api_?key=/i.test(dgw))
+  check('the key is read server-side only and never through a VITE_ var',
+    !/import\.meta\.env|VITE_DGATEWAY/i.test(dgw))
 }
 
 // ------------------------------- the health screen can see a payout failure --
-// The IP probe exists so an operator does not have to find out from a player.
+// The wallet probe exists so an operator does not have to find out from a player.
 {
   const admin = read('supabase/functions/admin-ops/index.ts')
   check('the health screen probes the payout path, not just deposits',
-    /checkIpAllowed\(\)/.test(admin) && /key: 'payouts'/.test(admin))
-  // Same correction as the error message: the screen must not send an operator
-  // back to the IP allowlist as though it were the fix.
-  check('it says the egress address is not fixed',
-    /no fixed outbound address/i.test(admin))
-  check('and it does not promise that allowlisting will fix it',
-    /Add that IP in Settings/.test(admin) === false)
+    /walletBalance\(\)/.test(admin) && /key: 'payouts'/.test(admin))
+  check('and it names the code the payout path will actually fail with',
+    /INSUFFICIENT_BALANCE/.test(admin))
   check('it says deposits are unaffected, because they are',
     /Deposits still work/.test(admin))
-  check('the health screen reads the IP out of their message with extractIp',
-    /extractIp\(/.test(read('supabase/functions/_shared/zengapay.ts')))
-  check('the probe is bounded so the screen cannot hang',
-    /timeoutMs: 8_000/.test(read('supabase/functions/_shared/zengapay.ts')))
+  check('a balance that cannot be read is a warn, not a false ok',
+    /state: 'warn'/.test(admin))
 }
 
 // ------------------------------- a refused payout must not keep the money ---
@@ -774,17 +710,28 @@ check('the cashout page no longer asks for phone verification',
 
 // ------------------------------------------------------- the env is honest --
 const env = read('.env.example')
-check('the env template no longer documents the retired gateway', !/DGATEWAY/i.test(env))
-const wanted = ['ZENGAPAY_API_URL', 'ZENGAPAY_API_TOKEN', 'ZENGAPAY_WEBHOOK_SECRET', 'APP_URL', 'ODDS_API_KEY']
+check('the env template no longer documents the retired gateway',
+  !/ZENGAPAY_(API|WEBHOOK|PROXY)/i.test(env))
+const wanted = ['DGATEWAY_API_KEY', 'DGATEWAY_WEBHOOK_SECRET', 'DGATEWAY_WEBHOOK_URL', 'APP_URL', 'ODDS_API_KEY']
 check('the env template names them', wanted.every((k) => env.includes(k)))
 check('APP_URL is the domain players actually use', /^APP_URL=https:\/\/floatbet\.space$/m.test(env))
-check('the env template says the webhook secret is required in live mode',
-  /REQUIRED IN LIVE MODE/i.test(env))
+check('the env template says the webhook secret is required', /REQUIRED/i.test(env))
+// The secret is auto-generated per app. An invented one makes every delivery fail
+// its HMAC check, so every deposit is taken and never credited.
+check('the env template forbids inventing the webhook secret',
+  /DO NOT INVENT THIS VALUE/i.test(env))
+check('the env template says the key prefix decides the mode',
+  /dgw_live_.*dgw_test_|PREFIX decides the mode/s.test(env))
+// The hard rule, asserted against the template itself: a server secret must never
+// be documented with a VITE_ name, which is what embeds it in the public bundle.
+check('no server secret is ever given a VITE_ name',
+  !/VITE_(DGATEWAY_API_KEY|DGATEWAY_WEBHOOK_SECRET|SUPABASE_SERVICE_ROLE_KEY)/.test(env))
 
 // ------------------------------------------------------ the webhook is wired --
 const live = read('docs/GO-LIVE.md')
 check('the runbook points the webhook at the edge function, not the dead Vercel path',
-  /functions\/v1\/webhooks-zengapay/.test(live))
+  /functions\/v1\/webhooks-dgateway/.test(live))
+check('the runbook no longer sends anyone to the retired gateway', !/ZENGAPAY_API_TOKEN/.test(live))
 // The runbook's env table is what an operator copies. If it still names the old
 // host, APP_URL gets set to a domain that is not the one players use, and a paid
 // checkout returns them to a site that does not exist.

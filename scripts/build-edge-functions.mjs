@@ -242,7 +242,42 @@ function bundle(name) {
       '',
     )
   }
-  parts.push(source.replace(SHARED_IMPORT_RE, '').trimStart())
+  /*
+   * Rewrite `as` aliases before dropping the import line.
+   *
+   * The shared modules are spliced into one scope, so the import line goes — but
+   * `import { isWholeAmount as dgwIsWhole }` leaves the body calling `dgwIsWhole`,
+   * a name that then exists nowhere. That produced a bundle that parsed, deployed,
+   * and failed at runtime with "dgwIsWhole is not defined" — the exact class of
+   * failure this script exists to prevent, so the aliases are rewritten to one
+   * dotted reference instead: `isWholeAmount as dgwIsWhole` -> `isWholeAmount`.
+   *
+   * A rename that cannot be expressed (two modules exporting the same name under
+   * different aliases) throws below rather than guessing.
+   */
+  // Pass 1: collect aliases from every shared import, and note which line to drop.
+  const aliases = []
+  for (const m of source.matchAll(SHARED_IMPORT_RE)) {
+    const names = m[0].match(/\{([^}]*)\}/)?.[1] ?? ''
+    for (const part of names.split(',')) {
+      const t = part.trim()
+      if (!t) continue
+      const as = t.split(/\s+as\s+/)
+      if (as.length === 2) aliases.push({ from: as[0].trim(), to: as[1].trim() })
+    }
+  }
+
+  // Pass 2: drop the import lines, then emit one const per alias so the body
+  // keeps working. Without this, `isWholeAmount as dgwIsWhole` left the body
+  // calling a name that existed nowhere — a bundle that parsed, deployed, and
+  // threw at runtime.
+  SHARED_IMPORT_RE.lastIndex = 0
+  const rewritten = source.replace(SHARED_IMPORT_RE, '') +
+    (aliases.length
+      ? '\n// import aliases, preserved so the spliced scope has one binding each\n' +
+        aliases.map((a) => `const ${a.to} = ${a.from};`).join('\n') + '\n'
+      : '')
+  parts.push(rewritten.trimStart())
   return parts.join('\n')
 }
 

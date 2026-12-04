@@ -6,5 +6,5 @@ export default defineConfig({
   resolve: {
     alias: [{ find: /^npm:@supabase\/supabase-js(@[\d.]+)?$/, replacement: '@supabase/supabase-js' }],
   },
-  build: { ssr: 'smoke/wire.ts', outDir: 'smoke/dist-wire', emptyOutDir: true, target: 'node20', minify: false },
+  build: { ssr: 'smoke/dgw-wire.ts', outDir: 'smoke/dist-dgw-wire', emptyOutDir: true, target: 'node20', minify: false },
 })

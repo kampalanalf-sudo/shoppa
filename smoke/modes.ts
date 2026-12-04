@@ -165,7 +165,9 @@ ok('the wallet sends players to the real payment flow', /#deposit/.test(modals))
 
 // The one thing that IS allowed to credit a balance is the payment webhook,
 // through the RPC the database owns.
-ok('credits come from the server RPC', /apply_gateway_result/.test(read('supabase/functions/webhooks-zengapay/index.ts')))
+ok('credits come from the server RPC',
+  /apply_store_topup/.test(read('supabase/functions/webhooks-dgateway/index.ts')) &&
+  /settle_cashout/.test(read('supabase/functions/webhooks-dgateway/index.ts')))
 
 // Marking. The requirement is that free play is CLEARLY marked.
 ok('free play renders a full-width warning strip', /variant="bar"/.test(read('src/App.tsx')))

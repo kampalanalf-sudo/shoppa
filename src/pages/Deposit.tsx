@@ -12,17 +12,23 @@ import { sfx } from '../lib/sound'
 import { MIN_BET } from '../lib/currency'
 import { IconBolt, IconCheck, IconChevronLeft, IconCopy, IconShield } from '../components/Icons'
 import { PermissionsCard } from '../components/Permissions'
+import { DGatewayTopUp } from '../components/DGatewayTopUp'
 
 /*
  * Deposit.
  *
- * WHY THERE IS NO PROMPT ON YOUR PHONE ANY MORE
+ * WHY THE PHONE PROMPT IS BACK
  *
- * This page used to charge the player's own mobile-money number through the
- * gateway. The gateway now refuses this server's address — a fixed-egress proxy
- * is the durable fix and is not in place yet — so the collection rail is a
- * merchant code instead. Money goes straight into the MTN merchant account and
- * the balance is released when a person matches the payment.
+ * This page used to charge the player's mobile-money number through the gateway,
+ * until that gateway began refusing this server's address. A merchant code
+ * replaced it: money into the MTN account, balance released when a person reads
+ * the statement.
+ *
+ * DGateway removes the reason for that fallback. It is reached from the edge
+ * function rather than from a fixed IP, it covers MTN, Airtel, M-Pesa and cards,
+ * and it calls us back when the money lands — so the fast rail works again and
+ * the balance moves on its own. The merchant code stays, below it, for anyone the
+ * prompt rail does not reach.
  *
  * That is a different kind of guarantee, and the page says so rather than
  * pretending otherwise:
@@ -61,7 +67,9 @@ const validNumber = (raw: string) => {
 export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFloat: () => void }) {
   const { profile, wallet, refreshWallet, updateProfile, user } = useAuth()
 
-  const [open, setOpen] = useState<'deposit' | 'float-me'>('deposit')
+  // Instant is the default: it is the only rail where the balance moves without
+  // someone reading a bank statement. The merchant code is the fallback.
+  const [open, setOpen] = useState<'instant' | 'deposit' | 'float-me'>('instant')
   const [ugx, setUgx] = useState(10000)
 
   const [busy, setBusy] = useState(false)
@@ -308,7 +316,11 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
         </div>
 
         <div className="flex gap-1 border-b border-white/[0.07] p-1.5">
-          {([['deposit', `Pay ${network} code`], ['float-me', 'Float Me']] as const).map(([id, label]) => (
+          {([
+            ['instant', 'Instant'],
+            ['deposit', `Pay ${network} code`],
+            ['float-me', 'Float Me'],
+          ] as const).map(([id, label]) => (
             <button
               key={id}
               type="button"
@@ -323,6 +335,17 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
         </div>
 
         <div className="space-y-3 p-4">
+          {/*
+            The instant rail: prompt on the phone or a card, credited by webhook.
+            Deliberately first in the tab strip, because it is the only one where
+            the balance moves without a person reading a statement.
+          */}
+          {open === 'instant' && (
+            <DGatewayTopUp onDone={() => { void refreshWallet() }} />
+          )}
+
+          {open !== 'instant' && (
+          <>
           {/* ---------------------------------------------------- amount --- */}
           {!(open === 'deposit' && deposit) && (
             <div>
@@ -625,6 +648,8 @@ export function Deposit({ onBack, onOpenFloat }: { onBack: () => void; onOpenFlo
                 </div>
               )}
             </>
+          )}
+          </>
           )}
         </div>
 

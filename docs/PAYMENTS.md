@@ -1,230 +1,188 @@
-# ZENGAPAY payments
+# Payments — DGateway
 
-> **Real money moves.** Read "Live-mode guards" and "IP whitelisting" below
-> before deploying.
+One rail for every direction: mobile money in, cards in, mobile money out, bank
+out. It replaced Zengapay and the MTN merchant-code rail.
 
-All payment traffic goes through one shared client,
-`supabase/functions/_shared/zengapay.ts`, and runs as Supabase Edge Functions.
-The API token lives **only** in function secrets and is never bundled into the
-browser.
+The authoritative reference is **<https://dgateway.desispay.com/llms.txt>**. This
+page is the shop's side of it: what the code does, why each guard exists, and the
+places where following the integration brief instead of the docs ships a bug.
 
-| Route | Method | Purpose |
+---
+
+## Shape of it
+
+```
+browser ──POST /api/collect──▶ functions/pay          ──X-Api-Key──▶ dgatewayapi
+        ◀── { reference } ──                    ◀── { reference, pending }
+browser ──GET  /api/status──▶ functions/pay          ──▶ /v1/payments/transactions/:ref
+                                   ▲
+dgw ──POST /functions/v1/webhooks-dgateway──┘  (HMAC over raw body → re-fetch → credit)
+```
+
+| Route | Function | What it does |
 |---|---|---|
-| `?op=collect` on `pay` | POST | Charge a customer (top-up). Opens the mobile-money prompt. |
-| `?op=disburse` on `pay` | POST | Pay a customer out (withdrawal). |
-| `?op=checkout` on `pay` | POST | Create a hosted checkout session, return its URL. |
-| `?op=status` on `pay` | GET | Status proxy the client polls every 10s. |
-| `?op=claim` on `pay` | POST | Recover a hosted top-up by its reference. |
-| `webhooks-zengapay` | POST | Receiver: verifies the signature, credits the order. |
-| `webhooks-zengapay-store` | POST | Same, kept for the old store URL. |
+| `POST /api/collect` | `pay?op=collect` | starts a mobile-money or card payment |
+| `GET /api/status` | `pay?op=status` | polls one transaction |
+| `POST /api/disburse` | `pay?op=disburse` | pays a cashout out |
+| `GET /api/health` | `pay?op=health` | line health + readiness, cached 60s |
+| `POST /api/claim` | `pay?op=claim` | claims an unassigned payment |
+| *(none)* | `webhooks-dgateway` | DGateway calls this; never the browser |
 
-The browser still calls the friendly paths (`/api/collect`, `/api/status`, …);
-`src/lib/backend.ts` maps them onto those functions. One mapping table, one
-place to keep honest.
+The browser calls friendly paths; `src/lib/backend.ts` maps them onto the
+functions. One mapping table, one place to keep honest.
 
 ---
 
 ## Two deposit rails, and only one of them is automatic
 
-| | Gateway (ZENGAPAY) | Merchant code (MTN `19183723`) |
+| | DGateway (instant) | Merchant code (MTN `19183723`) |
 |---|---|---|
-| Who confirms the money | the network, by callback | a person, reading the statement |
+| Who confirms the money | the network, by webhook | a person, reading the statement |
 | When the balance moves | on the webhook | when an operator releases it |
 | Client can cause a credit | no | no |
-| Works when egress is refused | no | yes |
+| Covers cards and KES/TZS/RWF | yes | no |
 
-The merchant-code rail (`0037_merchant_deposits.sql`, screen
-`src/pages/Deposit.tsx`, queue `#admin/deposits`) exists because the gateway
-refuses this server's egress address. It is deliberately **not** a
-"claim your deposit" form: `mark_merchant_deposit_paid` is executable by
-`service_role` alone, so the only way a balance moves is an admin who has read
-an MTN statement and typed its transaction id. If that function ever becomes
-callable from `authenticated`, the platform is a money printer — check the
-grant, not the UI.
+**Instant is the default tab.** The merchant-code rail stays below it for anyone
+the prompt rail does not reach. It is deliberately not a "claim your deposit"
+form: `mark_merchant_deposit_paid` is executable by `service_role` alone, so the
+only way a balance moves is an admin who has read the statement.
 
-`?op=collect` opens a prompt on the player's own number. **It is not used by the
-deposit screen any more** — it is still live for `Float Me` payers
-(`gift`) and for the Float repayment path.
+The auto-credit rule is unchanged: a payment is credited with **no
+intervention**, so an operator who is asleep must not be able to stop a player
+being paid.
 
 ---
 
-## Environment variables
+## Currency decides the rail
 
-Set these as **Supabase Edge Function secrets** (`supabase secrets set`) — not in
-the browser, and never with a `VITE_` prefix.
-
-| Name | Value |
-|---|---|
-| `ZENGAPAY_API_URL` | `https://api.zengapay.com/v1` (sandbox: `https://api.sandbox.zengapay.com/v1`) |
-| `ZENGAPAY_API_TOKEN` | your `ZPYPUBK-…` token from Dashboard → Settings → API Settings |
-| `ZENGAPAY_WEBHOOK_SECRET` | the **Secret Hash** from Dashboard → Developer Settings |
-| `APP_URL` | `https://floatbet.space` (builds checkout return URLs — must be the domain players use) |
-| `SUPABASE_URL` | `https://<ref>.supabase.co` |
-| `SUPABASE_SERVICE_ROLE_KEY` | service role key — **server only** |
-
-`ZENGAPAY_WEBHOOK_SECRET` is **required in live mode**. See the guards below.
-
-**Sandbox and production keys are separate.** Using one against the other
-returns `401` with a `data.env` field, and `isLiveMode()` treats "pointed at
-sandbox" as non-live so the strict guards can relax for local work.
-
-## Live-mode guards
-
-In live mode the server refuses to take money unless it can verify the result:
-
-| Guard | Behaviour |
-|---|---|
-| `assertLiveSafety()` | Live + no `ZENGAPAY_WEBHOOK_SECRET` ⇒ collect / disburse / checkout return **503 `WEBHOOK_SECRET_MISSING`** and **no charge is attempted**. |
-| Webhook signature | Always fail-closed. No secret means 401 on every webhook. |
-| Top-up ceiling | 5,000,000 UGX max, 500 UGX min per charge. |
-| Payout ceiling | 2,000,000 UGX max per payout; larger amounts need manual review. |
-| Amount integrity | Webhook re-fetches from ZENGAPAY and rejects on amount/currency mismatch. |
-
-A live token with an unverifiable webhook is the one combination where a player
-can be charged and never credited. Rather than let that happen quietly, payments
-stop and say why.
-
-## IP whitelisting — required for payouts
-
-**ZENGAPAY requires the source IP to be whitelisted before it will accept a
-transfer.** Collections work without it; `POST /transfers` returns `401`/`403`
-until the account's "Allowed IPs" list in the dashboard contains the address the
-request comes from.
-
-That address is Supabase's egress IP, not the player's and not yours. If
-withdrawals fail while top-ups succeed, this is the cause — not the token.
-
-## The webhook
-
-Unlike DGateway, the callback URL is **not sent per request**. Set it once:
-
-1. Dashboard → Account Settings → **Developer Settings**
-2. Set **Webhook URL** to
-   `https://<project-ref>.supabase.co/functions/v1/webhooks-zengapay`
-3. Set a **Secret Hash** — the same value as `ZENGAPAY_WEBHOOK_SECRET`
-4. Enable webhooks
-
-Only `https` URLs are accepted. The endpoint must answer `200`/`201`/`202`; any
-other status is retried up to 3 times, then dropped.
-
-### Signature
-
-`X-ZENGAPAY-SIGNATURE` is **HMAC-SHA256 over three fields concatenated, in
-order, with no separator**:
-
-```
-transactionReference + msisdn + amount
-```
-
-It is **not** a signature over the raw request body. Signing the raw body — the
-obvious guess, and what the old DGateway code did — fails every verification, so
-no top-up is ever credited. `verifyWebhookSignature()` in `_shared/zengapay.ts`
-builds the signed string from the parsed `data` object, and compares in constant
-time. Missing fields, a bad header, or an absent secret all return `false`.
-
-### Payload
-
-```json
-{
-  "event": "collection.success",
-  "data": {
-    "transactionReference": "20570a12-…",
-    "transactionStatus": "SUCCEEDED",
-    "amount": "5000",
-    "msisdn": "256392003738",
-    "MNOTransactionReferenceId": "13981886537",
-    "currencyCode": "UGX-MTNMM"
-  }
-}
-```
-
-Events: `collection.success`, `collection.failed`, `transfer.success`,
-`transfer.failed`. The `data` object carries no `direction` field, so the
-**event name** decides whether the transaction is re-fetched from `/collections`
-or `/transfers` — asking the wrong one 404s.
-
-### Rules the receiver follows, in order
-
-1. Verify the signature over `transactionReference + msisdn + amount` (fail closed).
-2. Match `transactionReference` against the order we stored.
-3. **Re-fetch** the transaction from ZENGAPAY and trust only that response.
-4. Fulfil **only** on `SUCCEEDED`; `FAILED` is final; `INDETERMINATE` stays pending.
-5. Be idempotent — a repeated reference must never credit twice.
-
-The webhook body is a claim. The API is the truth. Step 3 is not optional, and a
-failure there returns `502` so ZENGAPAY retries rather than us guessing.
-
-## Statuses
-
-| ZENGAPAY | Ours | Meaning |
+| Currency | Provider | Method |
 |---|---|---|
-| `SUCCEEDED` | `completed` | Settled. Credit. |
-| `FAILED` | `failed` | Final. Never credit. |
-| `PENDING` | `pending` | Still processing. |
-| `INDETERMINATE` | `pending` | **Unknown** outcome — reconcile, do not guess |
+| UGX | `iotec` | mobile money (MTN, Airtel) |
+| KES, TZS, RWF | `relworx` | mobile money (M-Pesa, Tigo, MTN, Airtel) |
+| USD, EUR, GBP | `stripe` | card, via `client_secret` + Stripe.js |
 
-`INDETERMINATE` is deliberately not treated as failed. Refunding a payment that
-actually succeeded, or crediting one that failed, are both worse than waiting.
+`railFor(currency)` is the single source. `provider` is **always sent
+explicitly**: a rail that silently fails over between providers is not something
+a shop can audit.
 
-## Hosted checkout
+---
 
-Replaces the old DGateway storefront link. `POST /v1/checkout/sessions` returns a
-one-time `checkout.zengapay.com/pay/cs_…` URL; the player pays there and we never
-see their PIN.
+## Environment
 
-`return_url` and `cancel_url` **must** contain the literal
-`CHECKOUT_SESSION_ID` placeholder — the provider substitutes it. The session id
-is stored as the order reference because it exists *before* the payment does, so
-the order can be looked up while the player is still paying.
+See `.env.example` and [GO-LIVE.md](GO-LIVE.md) §3. The short version:
 
-In the app the mobile-money prompt is the primary button and hosted checkout is
-offered underneath it, because checkout can fail server-side (no session ⇒
-nothing to navigate to) while the prompt is the shorter path for most players.
+| Key | Notes |
+|---|---|
+| `DGATEWAY_API_KEY` | `dgw_live_…` / `dgw_test_…`. Server only. The prefix is the mode. |
+| `DGATEWAY_WEBHOOK_SECRET` | copied from the console. Never invented. |
+| `DGATEWAY_WEBHOOK_URL` | reference only — sent per request as `callback_url` |
+| `DGATEWAY_API_URL` | optional; defaults to `https://dgatewayapi.desispay.com` |
+| `APP_URL` | `https://floatbet.space` |
+
+**No secret ever gets a `VITE_` prefix.** A `VITE_` var is compiled into the
+public bundle. `smoke/readiness.ts` asserts this against the template itself.
+
+---
+
+## The guards, and what each one is for
+
+| Guard | Effect |
+|---|---|
+| `paymentReadiness()` | Missing key or webhook secret ⇒ `ready: false`, collect refuses with `NOT_CONFIGURED`. One helper, read by the payment functions **and** the admin health screen, so the screen cannot say "healthy" while `pay` refuses. |
+| Signature first | The webhook verifies `X-DGateway-Signature` = HMAC-SHA256 hex **of the raw body** before `JSON.parse`. Unsigned or forged ⇒ 401. Verified before parsing, so a forged body never reaches the same code path a trusted one does. |
+| Re-fetch | A valid signature only proves DGateway sent it. The handler then asks DGateway what the transaction actually was, and trusts **that** answer. |
+| Amount + currency match | A completed transaction for a different amount than our own order is acknowledged and **not** credited. This is what stops a correctly-signed 1 UGX payment resolving a 50,000 UGX order. |
+| Order first | The reference is looked up in `payment_orders` *before* the re-fetch. An unknown reference is acked and credits nothing, and never costs a provider call. |
+| Direction from our row | Dispatch on `order.direction`, not on the provider's `direction` field. The order was written before the provider was called, so a collect can never be settled as a payout. |
+| Idempotent | A `completed` order returns `{duplicate: true}` and calls no crediting function. DGateway retries; a retry is a no-op. |
+| Terminal only | `pending` is the default state. Only `completed` fulfils; `failed` is final. |
+| 502 on credit failure | If the money is real and the credit failed, answer 502 so DGateway retries rather than losing the payment. |
+| Poll floor | The UI polls every **10s**, for **5 minutes**. Faster polling burns the per-IP rate limit (collect 60/min, disburse 30/min) and gains nothing. |
+
+### What the player is credited
+
+`apply_store_topup` is the existing, tested credit path — idempotent by
+reference, writes the ledger row. Reusing it rather than writing a second
+crediting function is the point: two functions that can credit a wallet is two
+places for a double-credit bug to live.
+
+The amount credited is the **order's gross**, not the provider's `net_amount`.
+DGateway keeps 8% of an API collect; that is the operator's cost, not the
+player's. Crediting net would shortchange every deposit by 8%. `net_amount` is
+surfaced on the status response so the operator can see the margin without
+guessing.
+
+Payouts settle through `settle_cashout(p_cashout, p_status, p_reason)`, mapping
+`completed → paid` because the enum is
+`(requested, pending_provider, paid, failed, cancelled)`.
+
+---
 
 ## Phone numbers
 
-**ZENGAPAY wants digits only, international format, no `+` and no leading `0`:**
+`07…`, `2567…` and `+2567…` are all acceptable, and **none of them is
+rewritten**. DGateway normalises; a number this side "helpfully" mangled is a
+charge to the wrong wallet. `isPayablePhone()` only answers yes or no.
 
-| Input | Sent as |
+The old rail required digits-only with no leading zero and no plus. That rule is
+gone with the rail — do not reintroduce it.
+
+---
+
+## Test mode
+
+| | |
 |---|---|
-| `0771234567` | `256771234567` |
-| `+256771234567` | `256771234567` |
-| `256771234567` | `256771234567` |
-| `077123456` (short) | rejected |
+| Key | `dgw_test_…` |
+| A payment that always succeeds | phone `256111777111` |
+| A payment that always fails | any other number in test mode |
+| Confirm the mode | `GET /api/health` → `{"mode":"test"}`, and a blue banner in the top-up sheet |
+| Limits | **no Relworx**, and **cannot create withdrawals** |
 
-This is the **opposite** of the old DGateway rule, which required the leading `0`
-to be preserved. Uganda only, deliberately: this app pays UGX wallets, and a
-plausibly-wrong number is money sent to a stranger. `normalizePhone()` returns
-`null` for anything it does not recognise, and the callers refuse the request
-rather than sending a guess.
+So a payout can only be proven with a live key and real money.
 
-## Idempotency and double-tap protection
+---
 
-`external_reference` **must be unique per request**; ZENGAPAY rejects a repeat.
-It is set to our own `order_id` (`TOP-…` / `PAY-…`), and admin payouts append a
-timestamp so an admin double-tap cannot pay one cashout twice.
+## Errors the shop acts on
 
-## Migrations
+| Code | HTTP | What to do |
+|---|---|---|
+| `PROVIDER_LINE_DOWN` | 503 | the vendor's line is down — tell the player to try the other network |
+| `INSUFFICIENT_BALANCE` | 400 | the DGateway wallet is empty — top up the float |
+| `INVALID_PHONE` | 400 | the number did not survive validation |
+| `RATE_LIMIT` | 429 | per-IP; the 10s poll floor is what keeps this from happening |
+| `TEST_MODE` | — | a real-money action was attempted with a `dgw_test_` key |
+| `NOT_CONFIGURED` | 503 | no `DGATEWAY_API_KEY` |
 
-```
-supabase/migrations/0002_payment_orders.sql
-supabase/migrations/0003_store_topups.sql
-```
+---
 
-Without `0003` the store webhook returns 503 on every call.
+## Where the docs beat the brief
 
-## Deploying
+Each of these is a silent bug if you follow the brief. They are also asserted in
+`supabase/test/dgateway.test.mjs` so they cannot quietly regress.
 
-The functions deploy from `.github/workflows/deploy-functions.yml`, which
-bundles each function with its shared modules inlined (`_shared/*` cannot be
-uploaded as a relative import). Set the secrets first:
+1. **The status path.** The brief says `GET /v1/transactions/:reference/status`.
+   That path does not exist. It is `GET /v1/payments/transactions/:ref`.
+   (`POST /v1/webhooks/verify` also answers, but it mutates state — a status
+   screen must not use it.)
+2. **The webhook shape is nested.** `{event, data:{…}, timestamp}`, not flat. The
+   status lives in the **event name** and is repeated in `data`. The handler reads
+   both shapes so a change on their side does not stop credits.
+3. **Amounts.** Mobile money is **whole shillings**; only Stripe is in minor
+   units. Dividing UGX by 100 credits one shilling where a hundred were paid.
 
-```bash
-supabase secrets set \
-  ZENGAPAY_API_URL=https://api.zengapay.com/v1 \
-  ZENGAPAY_API_TOKEN=ZPYPUBK-... \
-  ZENGAPAY_WEBHOOK_SECRET=...
-```
+---
 
-Then set the webhook URL and secret hash in the ZENGAPAY dashboard, and whitelist
-the egress IPs if you intend to enable withdrawals.
+## What was removed, and why it is a 410 and not a 404
+
+`?op=checkout` and `?op=session` were Zengapay's **hosted checkout**. DGateway has
+no equivalent for API apps, so both now answer **410 Gone** with
+`{ code: 'CHECKOUT_REMOVED', use: 'collect' }`.
+
+A 404 would have been tidier and worse: a bookmarked success link would land on
+nothing with no explanation. The 410 names the replacement.
+
+The two `webhooks-zengapay*` functions and `_shared/zengapay.ts` are deleted. In
+the Supabase project itself they must be removed once the last old transaction has
+settled — a leftover public function that still looks like it credits wallets is
+exactly the sort of thing that should not be left lying around.
