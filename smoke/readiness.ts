@@ -396,6 +396,16 @@ check('a failure with no message still names its cause',
   !read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')
      .includes('String.valueOf(e.getMessage())') &&
   /getSimpleName\(\)/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')))
+/*
+ * A side-loaded app has no store to report its version. Installing the fix over
+ * the broken build looked identical on screen, so an old symptom read as a broken
+ * fix. The build must be visible, and CI must stamp it with the real commit.
+ */
+check('the app shows which build is installed',
+  /BuildConfig\.BUILD_STAMP/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelayActivity.java')) &&
+  /FB_BUILD_STAMP/.test(read('.github/workflows/android-relay.yml')))
+check('a network fault is diagnosed without sending a message',
+  /static void reachability/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelaySender.java')))
 check('the test button waits for the answer instead of guessing a delay',
   /watchForResult/.test(read('android-relay/app/src/main/java/com/floatbet/relay/RelayActivity.java')))
 check('a 404 tells the operator the URL is wrong, not the secret',

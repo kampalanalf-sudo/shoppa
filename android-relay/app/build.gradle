@@ -25,6 +25,18 @@ android {
         targetSdk 36
         versionCode Integer.parseInt(System.getenv('FB_VERSION_CODE') ?: '1')
         versionName System.getenv('FB_VERSION_NAME') ?: '1.0.0'
+
+        /*
+         * A visible build stamp, shown at the top of the screen.
+         *
+         * A side-loaded tool has no app store to tell you which build is installed,
+         * and "did the new APK actually replace the old one?" became a real
+         * question: the screen looked identical either way, so a fixed bug still
+         * presented as the old symptom and read like a broken fix. Now the build is
+         * on screen, and comparing it to the release is a glance instead of a guess.
+         */
+        buildConfigField 'String', 'BUILD_STAMP',
+                '"' + (System.getenv('FB_BUILD_STAMP') ?: 'dev') + '"'
     }
 
     buildTypes {

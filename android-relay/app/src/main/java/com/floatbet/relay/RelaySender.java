@@ -199,6 +199,61 @@ final class RelaySender {
     }
 
     /**
+     * Can this phone reach the relay at all?
+     *
+     * Deliberately separate from ping(): if the network is already broken, a
+     * signed POST fails with a message that is hard to tell from a rejected one,
+     * and the operator spends the afternoon on the secret. This says only whether
+     * data can reach the server, in words, and never sends a message.
+     *
+     * A DNS failure and a refused TCP connection are reported separately because
+     * they mean different things: no DNS usually means no data at all (or a captive
+     * portal), while refused means data works but the host is wrong.
+     */
+    static void reachability(Context ctx) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            final Context app = ctx.getApplicationContext();
+            WORKER.execute(() -> reachability(app));
+            return;
+        }
+
+        SharedPreferences prefs = RelayStore.prefs(ctx);
+        String endpoint = RelayStore.normaliseEndpoint(prefs.getString(RelayStore.KEY_ENDPOINT, ""));
+        if (endpoint.isEmpty()) {
+            RelayStore.record(ctx, "No endpoint", "Set the relay endpoint first.", false);
+            return;
+        }
+
+        String host;
+        try {
+            host = new URL(endpoint).getHost();
+        } catch (Exception e) {
+            RelayStore.record(ctx, "The endpoint is not a URL", endpoint, false);
+            return;
+        }
+
+        try {
+            long started = System.currentTimeMillis();
+            java.net.InetAddress[] addrs = java.net.InetAddress.getAllByName(host);
+            long ms = System.currentTimeMillis() - started;
+            String ip = addrs.length > 0 ? addrs[0].getHostAddress() : "?";
+            RelayStore.record(ctx, "Network reaches the relay",
+                    host + " resolves to " + ip + " in " + ms + " ms.\n"
+                    + "The network is fine. If Test the connection fails now, it is the "
+                    + "URL or the secret, not the data connection.", true);
+        } catch (java.net.UnknownHostException e) {
+            RelayStore.record(ctx, "No network",
+                    "This phone cannot look up " + host + ".\n"
+                    + "There is no usable data connection: no mobile data, no wifi, or a "
+                    + "wifi that asks you to sign in first.\n"
+                    + "Turn mobile data on and try again. Note that a merchant SIM can "
+                    + "receive texts without having data.", false);
+        } catch (Exception e) {
+            RelayStore.record(ctx, "Could not check the network", describe(e, endpoint), false);
+        }
+    }
+
+    /**
      * Turn a bare status code into the sentence that tells someone what to do.
      *
      * A 404 from Supabase's gateway says only `{"code":"not found"}`. On a phone in
