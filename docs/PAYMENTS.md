@@ -99,6 +99,43 @@ public bundle. `smoke/readiness.ts` asserts this against the template itself.
 | 502 on credit failure | If the money is real and the credit failed, answer 502 so DGateway retries rather than losing the payment. |
 | Poll floor | The UI polls every **10s**, for **5 minutes**. Faster polling burns the per-IP rate limit (collect 60/min, disburse 30/min) and gains nothing. |
 
+### The withdrawal floor: a deposit of at least UGX 2,000
+
+A player may not withdraw until they have **deposited at least UGX 2,000 in total**.
+The rule exists because a withdrawal costs real money in fees, and an account that
+has only ever been given play credit could otherwise drain the float without ever
+funding it.
+
+It is enforced in `require_deposit_before_cashout` (migration 0048) on INSERT to
+`cashouts`, and it **sums** three sources rather than existence-checking any one:
+
+| Source | Column | Filter |
+|---|---|---|
+| `merchant_deposits` | `amount_ugx` | `status = 'credited'` |
+| `sms_payments` | `amount_ugx` | `status = 'credited'` |
+| `ledger` | `meta->>'amount'` | `kind = 'adjustment'` and `meta.kind in ('deposit', 'store_deposit')` |
+
+Deposits across rails **add up**, so a player who paid 1,000 twice clears the floor.
+That is what "at least 2,000" has to mean for anyone paying in instalments.
+
+Play credit, bonuses, rain, free spins and admin adjustments are **not** deposits.
+An account given only credit must not be able to cash out — that is the whole point.
+
+Two things this fixed, both of which were live:
+
+- the gate used to accept **any** deposit of **any** size, so a UGX 1 payment
+  unlocked withdrawals while the screen told players there was a minimum;
+- the gate's ledger branch matched only `meta.kind = 'deposit'`, so a **store claim**
+  deposit — the newest rail, and the default on the Deposit page — did not satisfy
+  it at all. A player who funded through the store link would have been refused and
+  told they had never deposited.
+
+The Cashout screen shows a **red band with white text** stating the floor to
+every player, not only to blocked ones, and reports how much they have deposited so
+far. The number on the band (`MIN_DEPOSIT_TO_WITHDRAW` in `src/pages/Cashout.tsx`)
+is a quotation of the database's, and `smoke/edge.ts` fails if the two drift — a
+banner promising something the trigger refuses is a lie one tap deep.
+
 ### What the player is credited
 
 `apply_store_topup` is the existing, tested credit path — idempotent by

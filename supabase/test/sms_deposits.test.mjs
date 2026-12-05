@@ -570,7 +570,10 @@ console.log("\nno withdrawal before a deposit");
      values ($1,'momo',100000,10000,'0779000222','MTN')`, [freeloader.id]).then(
     () => "allowed", (e) => String(e.message ?? e));
   check("a player with play credit but no deposit cannot cash out",
-    /Deposit before you can withdraw/.test(blocked ?? ""), blocked);
+    /Deposit at least UGX 2000/.test(blocked ?? ""), blocked);
+  // The message states the floor, because the screen states the same number.
+  check("and the refusal tells them how much is needed",
+    /You have deposited UGX 0/.test(blocked ?? ""), blocked);
 }
 
 {
@@ -609,7 +612,7 @@ console.log("\nno withdrawal before a deposit");
   await db.query(`update wallets set balance_px = 11000 where user_id=$1`, [early.id])
   await db.query(
     `insert into ledger (user_id, kind, delta_px, balance_after, ref, meta)
-     values ($1,'adjustment',600,600,'TOP-MWZSSJUU','{"kind":"deposit","amount":600,"currency":"UGX"}'::jsonb)`,
+     values ($1,'adjustment',2000,2000,'TOP-MWZSSJUU','{"kind":"deposit","amount":2000,"currency":"UGX"}'::jsonb)`,
     [early.id])
 
   const ok = await as_(early,
@@ -617,6 +620,68 @@ console.log("\nno withdrawal before a deposit");
      values ($1,'momo',5000,500,'0779000444','MTN')`, [early.id]).then(
     () => "allowed", (e) => String(e.message ?? e));
   check("a deposit made through the old gateway still opens withdrawals", ok === "allowed", ok)
+}
+
+{
+  /*
+   * THE SUB-FLOOR CASE. A 600 shilling deposit was enough under the old rule and
+   * is not enough now: the floor is 2,000. This is the assertion that would fail
+   * if somebody ever relaxed the gate back to "any deposit at all", which is the
+   * exact hole the screen's red band promises is closed.
+   */
+  const tiny = await player({ phone: "0779000446" })
+  await db.query(`update wallets set balance_px = 11000 where user_id=$1`, [tiny.id])
+  await db.query(
+    `insert into ledger (user_id, kind, delta_px, balance_after, ref, meta)
+     values ($1,'adjustment',600,600,'TOP-TINY-1','{"kind":"deposit","amount":600,"currency":"UGX"}'::jsonb)`,
+    [tiny.id])
+
+  const blocked = await as_(tiny,
+    `insert into cashouts (user_id, kind, amount_px, ugx, phone, rail)
+     values ($1,'momo',5000,500,'0779000446','MTN')`, [tiny.id]).then(
+    () => "allowed", (e) => String(e.message ?? e));
+  check("a deposit below the 2,000 floor does NOT open withdrawals",
+    /Deposit at least UGX 2000/.test(blocked ?? "") && /You have deposited UGX 600/.test(blocked ?? ""),
+    blocked)
+}
+
+{
+  // Deposits from two rails add up: 1,000 + 1,500 clears a 2,000 floor, which is
+  // what "minimum deposit of at least 2,000" has to mean for a player who paid in
+  // instalments.
+  const split = await player({ phone: "0779000447" })
+  await db.query(`update wallets set balance_px = 11000 where user_id=$1`, [split.id])
+  await db.query(
+    `insert into ledger (user_id, kind, delta_px, balance_after, ref, meta)
+     values ($1,'adjustment',1000,1000,'TOP-SPLIT-1','{"kind":"deposit","amount":1000}'::jsonb)`,
+    [split.id])
+  await db.query(
+    `insert into merchant_deposits (code, user_id, amount_ugx, status, credited_at, credited_px)
+     values ('SPLIT001',$1,1500,'credited',now(),1500)`, [split.id])
+
+  const ok = await as_(split,
+    `insert into cashouts (user_id, kind, amount_px, ugx, phone, rail)
+     values ($1,'momo',5000,500,'0779000447','MTN')`, [split.id]).then(
+    () => "allowed", (e) => String(e.message ?? e));
+  check("deposits across rails add up to clear the floor", ok === "allowed", ok)
+}
+
+{
+  // And a STORE CLAIM deposit counts. It credits through the ledger as
+  // `store_deposit`, which the trigger used to ignore entirely — the newest rail
+  // was the one that did not satisfy the gate.
+  const store = await player({ phone: "0779000448" })
+  await db.query(`update wallets set balance_px = 11000 where user_id=$1`, [store.id])
+  await db.query(
+    `insert into ledger (user_id, kind, delta_px, balance_after, ref, meta)
+     values ($1,'adjustment',2000,2000,'STORE-CLAIM-1','{"kind":"store_deposit","amount":2000}'::jsonb)`,
+    [store.id])
+
+  const ok = await as_(store,
+    `insert into cashouts (user_id, kind, amount_px, ugx, phone, rail)
+     values ($1,'momo',5000,500,'0779000448','MTN')`, [store.id]).then(
+    () => "allowed", (e) => String(e.message ?? e));
+  check("a deposit made through the store claim rail opens withdrawals", ok === "allowed", ok)
 }
 
 {
@@ -631,7 +696,7 @@ console.log("\nno withdrawal before a deposit");
     `insert into cashouts (user_id, kind, amount_px, ugx, phone, rail)
      values ($1,'momo',5000,500,'0779000455','MTN')`, [granted.id]).then(
     () => "allowed", (e) => String(e.message ?? e));
-  check("a bonus grant is still not a deposit", /Deposit before you can withdraw/.test(blocked ?? ""), blocked)
+  check("a bonus grant is still not a deposit", /Deposit at least UGX 2000/.test(blocked ?? ""), blocked)
 }
 
 // ------------------------------------------------------------------ summary --

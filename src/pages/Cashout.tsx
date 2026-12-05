@@ -21,6 +21,17 @@ type Row = {
 
 /** Smallest withdrawal, in shillings. Was 10,000 PX, which was the 1,000 UGX floor. */
 const MIN_CASHOUT = 1000
+
+/**
+ * How much a player must have deposited before withdrawals open at all.
+ *
+ * The database owns this rule (`require_deposit_before_cashout`, migration 0048)
+ * and this constant is a quotation of it, not the authority. It is quoted rather
+ * than fetched so the notice can state a number without waiting on a query — but
+ * smoke/edge.ts fails if the two ever disagree, because a banner that states a
+ * rule the database does not enforce is a promise contradicted one tap later.
+ */
+const MIN_DEPOSIT_TO_WITHDRAW = 2000
 const CRYPTO = ['USDT', 'USDC', 'BTC'] as const
 
 const STATUS_TONE: Record<string, string> = {
@@ -45,7 +56,10 @@ export function Cashout({ onBack }: { onBack: () => void }) {
   const [notice, setNotice] = useState<string | null>(null)
   const [rows, setRows] = useState<Row[]>([])
   const [reference, setReference] = useState<string | null>(null)
-  const [deposited, setDeposited] = useState<boolean | null>(null)
+  // null = not known yet. The gate stays open until we know, and the database has
+  // the final word either way.
+  const [depositedTotal, setDepositedTotal] = useState<number | null>(null)
+  const deposited = depositedTotal === null ? null : depositedTotal >= MIN_DEPOSIT_TO_WITHDRAW
   const poll = usePaymentPoll(reference)
 
   // Amounts are already shillings: request_cashout takes UGX and the row's
@@ -67,17 +81,39 @@ export function Cashout({ onBack }: { onBack: () => void }) {
   const loadedDepositFlag = useCallback(async () => {
     const client = supabase
     if (!client || !profile?.id) return
-    // Two tables, because a deposit can arrive by two routes and the UI must
-    // agree with the trigger — a screen that says "you may withdraw" while the
-    // database refuses is worse than no message at all.
-    const [merchant, sms] = await Promise.all([
-      client.from('merchant_deposits').select('id').eq('user_id', profile.id).eq('status', 'credited').limit(1),
-      client.from('sms_payments').select('id').eq('user_id', profile.id).eq('status', 'credited').limit(1),
+    /*
+     * Three routes, and the SUM, because the screen must agree with the trigger.
+     *
+     * A screen that says "you may withdraw" while the database refuses is worse
+     * than no message; so is the reverse, which is what this used to be. The claim
+     * rail credits through the ledger as `store_deposit`, and it was missing from
+     * this check entirely — a player who funded through the store link would have
+     * been told they had never deposited.
+     */
+    const [merchant, sms, portal] = await Promise.all([
+      client.from('merchant_deposits').select('amount_ugx').eq('user_id', profile.id).eq('status', 'credited'),
+      client.from('sms_payments').select('amount_ugx').eq('user_id', profile.id).eq('status', 'credited'),
+      client.from('ledger').select('meta').eq('user_id', profile.id).eq('kind', 'adjustment'),
     ])
     // An error is not evidence of absence: leave the flag unknown so the gate
     // stays open and the database has the final word.
-    if (merchant.error && sms.error) return
-    setDeposited((merchant.data?.length ?? 0) > 0 || (sms.data?.length ?? 0) > 0)
+    if (merchant.error && sms.error && portal.error) return
+
+    const sum = (rows: { amount_ugx?: number | null }[] | null) =>
+      (rows ?? []).reduce((n, r) => n + (Number(r.amount_ugx) || 0), 0)
+
+    // The ledger is read rather than trusted: only the two deposit markers count,
+    // and only a numeric amount. Play credit and bonuses must never unlock a
+    // withdrawal — that is the whole point of the rule.
+    const ledgerTotal = (portal.data ?? []).reduce((n, r) => {
+      const meta = (r as { meta?: Record<string, unknown> | null }).meta
+      const kind = meta?.kind
+      if (kind !== 'deposit' && kind !== 'store_deposit') return n
+      const amt = Number(meta?.amount)
+      return n + (Number.isFinite(amt) && amt > 0 ? amt : 0)
+    }, 0)
+
+    setDepositedTotal(sum(merchant.data) + sum(sms.data) + ledgerTotal)
   }, [profile?.id])
 
   useEffect(() => { void loadedDepositFlag() }, [loadedDepositFlag])
@@ -106,7 +142,12 @@ export function Cashout({ onBack }: { onBack: () => void }) {
     // The button is disabled in this state, but a disabled button is presentation:
     // if this ever runs anyway (a stale render, a keyboard shortcut), the rule must
     // still hold. The database enforces it too.
-    if (deposited === false) return setError('Deposit first — withdrawals open after your first deposit.')
+    if (deposited === false) {
+      return setError(
+        `Deposit at least UGX ${money(MIN_DEPOSIT_TO_WITHDRAW)} before you can withdraw. ` +
+        `You have deposited UGX ${money(depositedTotal ?? 0)}.`,
+      )
+    }
     if (amount < MIN_CASHOUT) return setError(`Minimum cashout is UGX ${money(MIN_CASHOUT)}.`)
     if (amount > balance) return setError('That is more than your balance.')
     if (tab === 'momo') {
@@ -212,19 +253,34 @@ export function Cashout({ onBack }: { onBack: () => void }) {
           </div>
 
           {/*
-            Deliberately red, not amber, and above the amount box: this is not a
-            caution, it is a refusal. The button below is also disabled, so the
-            notice explains a decision rather than standing in for one.
+            RED BAND. ALWAYS SHOWN, NOT ONLY WHEN THE PLAYER IS BLOCKED.
+
+            The rule is a condition of using this screen, so it is stated before the
+            amount box rather than discovered at the button. Solid red with white
+            text: this is a refusal, not a caution, and amber would read as advice.
+
+            The band states a number, so it must not guess. It is the same constant
+            the gate uses, and the database enforces the same floor (migration 0048)
+            — a banner promising something the trigger refuses is a lie one tap deep.
+
+            When we do know the player's total, the band says where they stand; when
+            the query has not answered yet, it states the rule without inventing a
+            balance. It never says "you may withdraw" before the database has agreed.
           */}
-          {deposited === false && (
-            <div className="mb-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2.5 text-[11.5px] text-rose-200">
-              <p className="font-bold">Deposit before you can withdraw.</p>
-              <p className="mt-0.5 text-rose-200/80">
-                Money can only be cashed out once you have deposited at least once. Head to Deposit,
-                pay the merchant number, and quote your phone number.
-              </p>
-            </div>
-          )}
+          <div className="mb-3 rounded-xl border border-rose-600 bg-rose-600 px-3 py-2.5">
+            <p className="text-[11.5px] font-bold text-white">
+              You cannot withdraw until you have deposited at least UGX {money(MIN_DEPOSIT_TO_WITHDRAW)}.
+            </p>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-white/90">
+              {depositedTotal === null ? (
+                <>Deposits count from the Deposit screen — the card / link page, the merchant code, or mobile money.</>
+              ) : deposited ? (
+                <>You have deposited UGX {money(depositedTotal)}. Withdrawals are open.</>
+              ) : (
+                <>You have deposited UGX {money(depositedTotal)} so far. Deposit the difference from the Deposit screen to unlock withdrawals.</>
+              )}
+            </p>
+          </div>
 
           {gated && (
             <div className="mb-3 rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2.5 text-[11.5px] text-amber-200">

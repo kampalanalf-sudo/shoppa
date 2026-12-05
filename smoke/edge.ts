@@ -456,6 +456,61 @@ res = await postClaim({ reference: '   ', amount: 5000 })
 ok('claim: an empty reference is refused before any lookup', res.status === 400)
 ok('claim: and an empty reference reaches no provider', !calls.some((c) => c.url.includes('/api/store/status/')))
 
+// --- the withdrawal notice must state the rule the database enforces -------
+/*
+ * A banner that states a rule the database does not enforce is a promise
+ * contradicted one tap later. These assert the three parts of that:
+ *
+ *   1. the band is red with white text, and is always shown -- not conditionally
+ *      revealed once the player is already blocked;
+ *   2. the number it prints is the number the trigger uses;
+ *   3. the screen's deposit check includes the claim rail, which the trigger has
+ *      always had to include and the screen used to miss.
+ */
+{
+  const cashoutSrc = readFileSync(join(process.cwd(), 'src/pages/Cashout.tsx'), 'utf8')
+  const gateMigration = readFileSync(
+    join(process.cwd(), 'supabase/migrations/0048_withdrawals_need_a_real_deposit.sql'), 'utf8')
+
+  // --- the floor, on both sides
+  const uiFloor = /MIN_DEPOSIT_TO_WITHDRAW = (\d+)/.exec(cashoutSrc)?.[1]
+  const dbFloor = /min_deposit constant bigint := (\d+)/.exec(gateMigration)?.[1]
+  ok('withdrawal notice: the screen states a deposit floor', Boolean(uiFloor), String(uiFloor))
+  ok('withdrawal notice: and it is the floor the database enforces',
+    uiFloor === dbFloor, `screen ${uiFloor} vs database ${dbFloor}`)
+  ok('withdrawal notice: the floor is 2,000 shillings', uiFloor === '2000', String(uiFloor))
+
+  // --- the band itself: red, white text, unconditional
+  ok('withdrawal notice: it is a red band, not an amber caution',
+    /bg-rose-600[^"]*"/.test(cashoutSrc) && !/bg-amber-400\/10 px-3 py-2\.5 text-\[11\.5\] text-amber-200">\s*<p[^>]*>You cannot withdraw/.test(cashoutSrc))
+  // The heading sits in its own <p class="... text-white">; assert the class and the
+  // sentence are the same element rather than that they share a line.
+  ok('withdrawal notice: the text on the band is white',
+    /class(Name)?="[^"]*\btext-white\b[^"]*"\s*>\s*You cannot withdraw/.test(cashoutSrc))
+  ok('withdrawal notice: the band names the floor in words a player can act on',
+    /You cannot withdraw until you have deposited at least UGX \{money\(MIN_DEPOSIT_TO_WITHDRAW\)\}/.test(cashoutSrc))
+  // Shown to everyone, not gated on `deposited === false`: the rule is a condition
+  // of the screen, not a message that appears after a refusal.
+  const bandAt = cashoutSrc.indexOf('You cannot withdraw until')
+  const conditionalAt = cashoutSrc.lastIndexOf('deposited === false', bandAt)
+  ok('withdrawal notice: the band is not hidden behind a condition',
+    bandAt > 0 && (conditionalAt < 0 || bandAt - conditionalAt > 400))
+
+  // --- the screen must agree with the trigger about what a deposit is
+  ok('withdrawal notice: the screen counts the store claim rail',
+    cashoutSrc.includes("'store_deposit'"))
+  ok('withdrawal notice: and the trigger counts it too',
+    gateMigration.includes("'store_deposit'"))
+  ok('withdrawal notice: the screen sums rather than existence-checks',
+    /setDepositedTotal\(sum\(merchant\.data\) \+ sum\(sms\.data\) \+ ledgerTotal\)/.test(cashoutSrc))
+  ok('withdrawal notice: the floor is a named constant in the trigger, not a magic number',
+    /min_deposit constant bigint := 2000/.test(gateMigration))
+  // Play credit must never unlock a withdrawal.
+  ok('withdrawal notice: bonuses are not deposits, on either side',
+    gateMigration.includes("l.meta->>'kind' in ('deposit', 'store_deposit')") &&
+    !gateMigration.includes("'bonus'"))
+}
+
 // --- the store link is configuration, never a constant ------------------
 // A baked-in link the operator cannot retire is the same mistake as a baked-in
 // merchant code. The screen reads it from settings and says so when it is empty.
