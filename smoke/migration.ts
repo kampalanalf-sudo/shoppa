@@ -250,6 +250,43 @@ ok('store_claim_settle is not callable by a player',
 ok('the credit goes through the one crediting primitive',
   /v_result := apply_store_topup_by_user\(/.test(claimMigrations))
 
+/*
+ * NO FUNCTION MAY GATE IDENTITY ON `session_user`.
+ *
+ * `session_user = 'service_role'` is false on every real connection. PostgREST
+ * logs in as `authenticator` and then does SET ROLE service_role, so the login
+ * role is `authenticator` (or `postgres` from the SQL API) and never the role in
+ * effect. `send_message` tested it, fell through to auth.uid(), found null on a
+ * service-role call, and raised 'admin required' for every message an admin ever
+ * tried to send. Nothing could be sent; player_messages was empty.
+ *
+ * The rule: gate on `current_user`, or better, do not gate on a role at all —
+ * take the identity from auth.uid() and fall back to a parameter that only a
+ * service_role-only grant can supply.
+ */
+const m49 = readFileSync('supabase/migrations/0049_send_message_service_role_identity.sql', 'utf8')
+const fn49 = m49.slice(m49.indexOf('function public.send_message('))
+ok('send_message no longer gates identity on session_user',
+  !/if\s+session_user\s*=/.test(fn49))
+ok('and takes an end-user token ahead of the server-supplied id',
+  /v_admin := coalesce\(auth\.uid\(\), p_admin\)/.test(fn49))
+// The three things that actually make the fallback safe must all still be there.
+ok('the author is still checked against is_admin',
+  /not exists \(select 1 from profiles pr where pr\.id = v_admin and pr\.is_admin\)/.test(fn49))
+ok('and the function is still not callable by a player',
+  /revoke all on function public\.send_message[\s\S]{0,120}from public, anon, authenticated/.test(m49))
+
+// 0038's version is the one that had the bug; it must not be reintroduced, and it
+// must not be edited out of history either — 0049 overrides it.
+const m38 = readFileSync('supabase/migrations/0038_sms_deposits_and_messages.sql', 'utf8')
+ok('0038 is left as history, not rewritten', /if session_user = 'service_role' then/.test(m38))
+
+// The withdrawal gate had the same wrong test. It failed safe, and is corrected in
+// place rather than papered over.
+const m48 = readFileSync('supabase/migrations/0048_withdrawals_need_a_real_deposit.sql', 'utf8')
+ok('the deposit gate tests the effective role, not just the login role',
+  /if current_user = 'service_role' or session_user = 'service_role' then/.test(m48))
+
 // A bet default of 1000 was ten times the minimum and pre-dated the re-scale.
 const gameFiles = readdirSync('src/games').filter((f) => f.endsWith('.tsx'))
 const staleBet = gameFiles.filter((f) =>
