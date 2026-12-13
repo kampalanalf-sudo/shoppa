@@ -49,7 +49,14 @@ begin
   -- Only a player inserting their own request is gated. An admin acting through
   -- the settle path updates rows rather than inserting them, and service_role is
   -- the platform, not a player.
-  if session_user = 'service_role' then
+  --
+  -- current_user as well as session_user, because they are different things and
+  -- only current_user reflects the role in effect: PostgREST logs in as
+  -- `authenticator` and then does SET ROLE, so session_user is never
+  -- 'service_role' (see 0049). This branch has therefore never been taken, which
+  -- fails SAFE -- the gate simply applies to service_role too -- so no player was
+  -- ever wrongly admitted by it. Corrected here so the code says what it means.
+  if current_user = 'service_role' or session_user = 'service_role' then
     return new;
   end if;
 
